@@ -1,5 +1,11 @@
 #include "lcd_i2c.hpp"
+
+#include <array>
+#include <cctype>
 #include <cstring>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 namespace {
 
@@ -52,18 +58,22 @@ std::array<uint8_t, 5> get_glyph_5x7(char c) {
     }
 }
 
-}
+}  // namespace
 
 LCDI2C::LCDI2C(i2c_port_num_t port,
                gpio_num_t sda_pin,
                gpio_num_t sck_pin,
                uint8_t i2c_addr,
-               uint8_t col_offset)
+               uint8_t col_offset,
+               uint32_t scl_speed_hz,
+               bool enable_internal_pullup)
     : port_(port),
       sda_pin_(sda_pin),
       sck_pin_(sck_pin),
       addr_(i2c_addr),
-      col_offset_(col_offset) {}
+      col_offset_(col_offset),
+      scl_speed_hz_(scl_speed_hz),
+      enable_internal_pullup_(enable_internal_pullup) {}
 
 LCDI2C::~LCDI2C() {
     deinit(true);
@@ -85,7 +95,7 @@ esp_err_t LCDI2C::recover_bus() {
     bus_cfg.scl_io_num = sck_pin_;
     bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
     bus_cfg.glitch_ignore_cnt = 7;
-    bus_cfg.flags.enable_internal_pullup = true;
+    bus_cfg.flags.enable_internal_pullup = enable_internal_pullup_;
 
     esp_err_t err = i2c_new_master_bus(&bus_cfg, &bus_handle_);
     if (err != ESP_OK) {
@@ -95,10 +105,16 @@ esp_err_t LCDI2C::recover_bus() {
     i2c_device_config_t dev_cfg{};
     dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     dev_cfg.device_address = addr_;
-    dev_cfg.scl_speed_hz = 100000;
+    dev_cfg.scl_speed_hz = scl_speed_hz_;
     dev_cfg.scl_wait_us = 10000;
 
-    return i2c_master_bus_add_device(bus_handle_, &dev_cfg, &dev_handle_);
+    err = i2c_master_bus_add_device(bus_handle_, &dev_cfg, &dev_handle_);
+    if (err != ESP_OK) {
+        deinit(true);
+        return err;
+    }
+
+    return ESP_OK;
 }
 
 esp_err_t LCDI2C::init() {
@@ -175,7 +191,10 @@ esp_err_t LCDI2C::transmit(const uint8_t* data, size_t size) {
         return ESP_OK;
     }
 
-    recover_bus();
+    esp_err_t rec_err = recover_bus();
+    if (rec_err != ESP_OK) {
+        return rec_err;
+    }
     vTaskDelay(pdMS_TO_TICKS(10));
 
     for (int attempt = 0; attempt < 6; ++attempt) {
@@ -226,7 +245,7 @@ esp_err_t LCDI2C::write_page(uint8_t page, const uint8_t data[WIDTH]) {
     if (err != ESP_OK) {
         return err;
     }
-    
+
     uint8_t payload[WIDTH + 1];
     payload[0] = 0x40;
     std::memcpy(&payload[1], data, WIDTH);
@@ -261,7 +280,7 @@ esp_err_t LCDI2C::print_line(uint8_t page, std::string_view text) {
     }
 
     uint8_t line_buf[WIDTH]{};
-    constexpr uint8_t CHAR_STEP = 6;  // 5px chữ + 1px khoảng cách (tối đa 21 ký tự/dòng)
+    constexpr uint8_t CHAR_STEP = 6; 
     const size_t max_chars = WIDTH / CHAR_STEP;
 
     for (size_t i = 0; i < text.size() && i < max_chars; ++i) {
