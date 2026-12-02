@@ -5,8 +5,8 @@
 > **Phần cứng hiện có:** Bộ kit cơ bản, vi điều khiển ESP32 và module đầu đọc RFID RC522.
 
 ### 1.1. Nhóm thiết bị cho Thanh chắn (Barie)
-- **Động cơ Servo SG90 hoặc MG996R:** Dùng làm cơ cấu quay nâng/hạ thanh chắn mô hình *(SG90 nhẹ, rẻ, dễ test trên breadboard; MG996R bánh răng kim loại, khỏe hơn nếu gắn thanh chắn dài hoặc nặng)*.
-- **Thanh chắn mô hình & trụ đỡ:** Cắt từ mica, thanh gỗ nhẹ, ống nhựa nhỏ hoặc in 3D để gắn trực tiếp lên cánh tay đòn của servo.
+- ~~**Động cơ Servo SG90 hoặc MG996R:** Dùng làm cơ cấu quay nâng/hạ thanh chắn mô hình *(SG90 nhẹ, rẻ, dễ test trên breadboard; MG996R bánh răng kim loại, khỏe hơn nếu gắn thanh chắn dài hoặc nặng)*.~~
+- ~~**Thanh chắn mô hình & trụ đỡ:** Cắt từ mica, thanh gỗ nhẹ, ống nhựa nhỏ hoặc in 3D để gắn trực tiếp lên cánh tay đòn của servo.~~
 - **Nguồn cấp riêng 5V cho Servo (Khuyên dùng):** Tránh lấy dòng lớn trực tiếp từ chân 5V/VIN của ESP32 khi servo tải nặng gây sụt áp làm reset mạch. Nên dùng module nguồn breadboard 3.3V/5V hoặc adapter 5V riêng *(lưu ý nối chung **GND** với ESP32)*.
 
 ### 1.2. Nhóm cảm biến & hiển thị *(Tùy chọn mở rộng)*
@@ -27,7 +27,7 @@
 - [x] **Kiểm tra & đọc UID thẻ RFID RC522:** Đấu nối RC522 với ESP32 qua chuẩn SPI, test đọc mã UID của từng thẻ/móc khóa RFID và in ra log kiểm tra.
 
 ### Phần 3: Cơ cấu thanh chắn (Barie Servo)
-- [ ] **Lắp ráp cơ cấu thanh chắn Servo:** Gắn thanh chắn vào trục servo, căn chỉnh góc quay mở (ví dụ `90°`) và góc đóng (`0°`) đảm bảo không bị kẹt cơ khí.
+- [x] **Lắp ráp cơ cấu thanh chắn Servo:** Gắn thanh chắn vào trục servo, căn chỉnh góc quay mở (ví dụ `90°`) và góc đóng (`0°`) đảm bảo không bị kẹt cơ khí.
 - [ ] **Xây dựng logic đóng/mở barie an toàn:** Chỉ mở barie khi quẹt đúng thẻ hợp lệ (và bãi còn chỗ trống), giữ mở trong lúc xe đang đi qua, chỉ hạ barie khi cảm biến xác nhận xe đã rời khỏi vùng nguy hiểm.
 
 ### Phần 4: Cảm biến làn xe & Quản lý chỗ đỗ
