@@ -1,5 +1,6 @@
 idf_component_register(
     SRCS "main.cpp"
     INCLUDE_DIRS "."
-    REQUIRES driver esp_driver_gpio freertos esp_driver_spi rfid_rc522 led_ctrl
+    REQUIRES rfid_rc522 lcd_i2c esp_timer freertos driver servo_barrier
+    WHOLE_ARCHIVE
 )
