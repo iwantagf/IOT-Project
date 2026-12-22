@@ -11,8 +11,8 @@ sdkconfig.ci.*
 managed_components/
 dependencies.lock
 
-.vscode/ipch/
+.vscode/
+**/.vscode/
 *.swp
 *~
 .DS_Store
-.vscode
