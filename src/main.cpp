@@ -93,13 +93,26 @@ struct ParkedTracker {
     }
 };
 
-void show_idle_screen(LCDI2C& oled, bool car_at_entry, uint8_t free_slots, uint8_t total_slots) {
+void show_idle_screen(LCDI2C& oled,
+                      bool car_at_entry,
+                      bool car_at_exit,
+                      uint8_t free_slots,
+                      uint8_t total_slots) {
     char slot_buf[22];
     std::snprintf(slot_buf, sizeof(slot_buf), "SLOTS: %u/%u FREE",
                   static_cast<unsigned>(free_slots), static_cast<unsigned>(total_slots));
 
+    const char* status_line = "BARRIER: CLOSED";
+    if (car_at_entry && car_at_exit) {
+        status_line = "CAR DETECTED: IN/OUT";
+    } else if (car_at_entry) {
+        status_line = "CAR DETECTED: IN!";
+    } else if (car_at_exit) {
+        status_line = "CAR DETECTED: OUT!";
+    }
+
     oled.print_line(0, "SMART PARKING");
-    oled.print_line(2, car_at_entry ? "CAR DETECTED!" : "BARRIER: CLOSED");
+    oled.print_line(2, status_line);
     oled.print_line(4, free_slots == 0 ? "PARKING FULL!" : "SCAN RFID CARD...");
     oled.print_line(6, slot_buf);
 }
@@ -125,6 +138,7 @@ void close_and_reset(ServoBarrier& barrier,
                      LCDI2C& oled,
                      MqttDashboard& dashboard,
                      bool car_at_entry,
+                     bool car_at_exit,
                      std::array<uint8_t, 4>& last_uid,
                      GateState& state,
                      GateAction& action,
@@ -149,7 +163,7 @@ void close_and_reset(ServoBarrier& barrier,
     const ParkingStatus st = dashboard.get_status();
     const uint8_t free_slots =
         (st.total_slots >= st.occupied_slots) ? (st.total_slots - st.occupied_slots) : 0;
-    show_idle_screen(oled, car_at_entry, free_slots, st.total_slots);
+    show_idle_screen(oled, car_at_entry, car_at_exit, free_slots, st.total_slots);
 }
 
 }  // namespace
@@ -245,6 +259,7 @@ extern "C" void app_main(void) {
     bool exit_wait_before_only = false;
     bool opened_with_before = false;
     bool prev_before_car = ir_before.is_detected();
+    bool prev_after_car = ir_after.is_detected();
     uint8_t prev_occupied = 0;
     std::array<uint8_t, 4> last_uid{};
     std::array<uint8_t, 4> cooldown_uid{};
@@ -253,9 +268,9 @@ extern "C" void app_main(void) {
     int64_t clear_start_ms = 0;
     int64_t last_rfid_poll_ms = 0;
 
-    dashboard.set_ir_state(prev_before_car, ir_after.is_detected());
+    dashboard.set_ir_state(prev_before_car, prev_after_car);
     dashboard.set_barrier_state(false, "IDLE");
-    show_idle_screen(oled, prev_before_car, TOTAL_PARKING_SLOTS, TOTAL_PARKING_SLOTS);
+    show_idle_screen(oled, prev_before_car, prev_after_car, TOTAL_PARKING_SLOTS, TOTAL_PARKING_SLOTS);
     ESP_LOGI(TAG, "System ready. Waiting for car / RFID card / MQTT command...");
 
     while (true) {
@@ -288,9 +303,10 @@ extern "C" void app_main(void) {
                 }
             } else if (!manual_open && barrier.is_open()) {
                 ESP_LOGI(TAG, "MQTT CMD -> CLOSE BARRIER");
-                close_and_reset(barrier, oled, dashboard, before_car, last_uid, state, action,
+                close_and_reset(barrier, oled, dashboard, before_car, after_car, last_uid, state, action,
                                 "MANUAL_CLOSE", "Dong barie tu MQTT Dashboard");
                 prev_before_car = before_car;
+                prev_after_car = after_car;
             }
         }
 
@@ -307,12 +323,15 @@ extern "C" void app_main(void) {
 
         switch (state) {
             case GateState::IDLE: {
-                if (before_car != prev_before_car || cur_status.occupied_slots != prev_occupied) {
+                if (before_car != prev_before_car || after_car != prev_after_car ||
+                    cur_status.occupied_slots != prev_occupied) {
                     prev_before_car = before_car;
+                    prev_after_car = after_car;
                     prev_occupied = cur_status.occupied_slots;
-                    show_idle_screen(oled, before_car, free_slots, cur_status.total_slots);
-                    ESP_LOGI(TAG, "IR_BEFORE: %s | Free slots: %u/%u",
+                    show_idle_screen(oled, before_car, after_car, free_slots, cur_status.total_slots);
+                    ESP_LOGI(TAG, "IR_BEFORE: %s | IR_AFTER: %s | Free slots: %u/%u",
                              before_car ? "CAR DETECTED" : "CLEAR",
+                             after_car ? "CAR DETECTED" : "CLEAR",
                              static_cast<unsigned>(free_slots),
                              static_cast<unsigned>(cur_status.total_slots));
                 }
@@ -336,13 +355,13 @@ extern "C" void app_main(void) {
                             oled.print_line(4, "CARD DENIED!");
                             dashboard.publish_event("CARD_DENIED", uid, "The chua co trong Whitelist");
                             vTaskDelay(pdMS_TO_TICKS(800));
-                            show_idle_screen(oled, before_car, free_slots, cur_status.total_slots);
+                            show_idle_screen(oled, before_car, after_car, free_slots, cur_status.total_slots);
                         } else if (!is_exit && free_slots == 0) {
                             ESP_LOGW(TAG, "Parking FULL -> reject entry");
                             oled.print_line(4, "PARKING FULL!");
                             dashboard.publish_event("PARKING_FULL", uid, "Bai het cho trong");
                             vTaskDelay(pdMS_TO_TICKS(800));
-                            show_idle_screen(oled, before_car, free_slots, cur_status.total_slots);
+                            show_idle_screen(oled, before_car, after_car, free_slots, cur_status.total_slots);
                         } else {
                             ESP_LOGI(TAG, "Card UID: %02X:%02X:%02X:%02X -> %s OPEN BARRIER",
                                      uid[0], uid[1], uid[2], uid[3], is_exit ? "EXIT" : "ENTRY");
@@ -362,7 +381,7 @@ extern "C" void app_main(void) {
                                     is_exit ? "Quet the ra - mo barie" : "Quet the vao - mo barie");
                             } else {
                                 ESP_LOGE(TAG, "Failed to open barrier");
-                                show_idle_screen(oled, before_car, free_slots, cur_status.total_slots);
+                                show_idle_screen(oled, before_car, after_car, free_slots, cur_status.total_slots);
                             }
                         }
                     } else if (err != ESP_ERR_NOT_FOUND) {
@@ -393,9 +412,10 @@ extern "C" void app_main(void) {
                     dashboard.set_barrier_state(true, "CAR_PASSING");
                 } else if (!any_car && (now_ms - open_start_ms >= NO_PASS_TIMEOUT_MS)) {
                     ESP_LOGI(TAG, "No car passed (timeout) -> CLOSE BARRIER");
-                    close_and_reset(barrier, oled, dashboard, before_car, last_uid, state, action,
+                    close_and_reset(barrier, oled, dashboard, before_car, after_car, last_uid, state, action,
                                     "TIMEOUT_CLOSE", "Khong co xe qua - tu dong");
                     prev_before_car = before_car;
+                    prev_after_car = after_car;
                 }
                 break;
             }
@@ -439,9 +459,10 @@ extern "C" void app_main(void) {
                         close_note = "Xe da ra khoi bai - tra lai 1 cho trong";
                     }
 
-                    close_and_reset(barrier, oled, dashboard, before_car, last_uid, state, action,
+                    close_and_reset(barrier, oled, dashboard, before_car, after_car, last_uid, state, action,
                                     close_evt, close_note);
                     prev_before_car = before_car;
+                    prev_after_car = after_car;
                     prev_occupied = dashboard.get_status().occupied_slots;
                 }
                 break;
