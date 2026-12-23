@@ -13,6 +13,7 @@
 #include "ir_sensor.hpp"
 #include "lcd_i2c.hpp"
 #include "mqtt_dashboard.hpp"
+#include "relay_ctrl.hpp"
 #include "rfid_rc522.hpp"
 #include "servo_barrier.hpp"
 
@@ -135,6 +136,7 @@ void show_open_screen(LCDI2C& oled,
 }
 
 void close_and_reset(ServoBarrier& barrier,
+                     RelayCtrl& relay,
                      LCDI2C& oled,
                      MqttDashboard& dashboard,
                      bool car_at_entry,
@@ -147,6 +149,9 @@ void close_and_reset(ServoBarrier& barrier,
     oled.print_line(2, "BARRIER: CLOSING...");
     if (barrier.close() != ESP_OK) {
         ESP_LOGE(TAG, "Failed to close barrier");
+    }
+    if (relay.off() != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to turn relay off");
     }
 
     if (last_uid == std::array<uint8_t, 4>{0, 0, 0, 0}) {
@@ -231,7 +236,16 @@ extern "C" void app_main(void) {
         return;
     }
 
-    // 5. Khởi tạo MQTT Dashboard (mạng LAN)
+    // 5. Khởi tạo Relay điều khiển đèn / thiết bị làn xe (IN1=GPIO26, Active-LOW)
+    RelayCtrl relay(GPIO_NUM_26, true);
+    err = relay.init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Relay init failed: %s", esp_err_to_name(err));
+        oled.print_line(2, "RELAY INIT FAILED!");
+        return;
+    }
+
+    // 6. Khởi tạo MQTT Dashboard (mạng LAN)
     MqttDashboardConfig dash_cfg{};
     dash_cfg.manage_wifi = true;
     dash_cfg.wifi_ssid = WIFI_SSID;
@@ -292,6 +306,9 @@ extern "C" void app_main(void) {
                 last_uid.fill(0);
                 show_open_screen(oled, last_uid, "REMOTE OPEN...");
                 if (barrier.open() == ESP_OK) {
+                    if (relay.on() != ESP_OK) {
+                        ESP_LOGW(TAG, "Failed to turn relay on (remote)");
+                    }
                     open_start_ms = now_ms;
                     state = GateState::WAIT_CAR_PASS;
                     action = GateAction::MANUAL;
@@ -303,7 +320,7 @@ extern "C" void app_main(void) {
                 }
             } else if (!manual_open && barrier.is_open()) {
                 ESP_LOGI(TAG, "MQTT CMD -> CLOSE BARRIER");
-                close_and_reset(barrier, oled, dashboard, before_car, after_car, last_uid, state, action,
+                close_and_reset(barrier, relay, oled, dashboard, before_car, after_car, last_uid, state, action,
                                 "MANUAL_CLOSE", "Dong barie tu MQTT Dashboard");
                 prev_before_car = before_car;
                 prev_after_car = after_car;
@@ -369,6 +386,9 @@ extern "C" void app_main(void) {
                             show_open_screen(oled, uid, is_exit ? "EXIT - GOODBYE!" : "PLEASE ENTER...");
 
                             if (barrier.open() == ESP_OK) {
+                                if (relay.on() != ESP_OK) {
+                                    ESP_LOGW(TAG, "Failed to turn relay on");
+                                }
                                 open_start_ms = now_ms;
                                 state = GateState::WAIT_CAR_PASS;
                                 action = is_exit ? GateAction::EXIT : GateAction::ENTRY;
@@ -412,7 +432,7 @@ extern "C" void app_main(void) {
                     dashboard.set_barrier_state(true, "CAR_PASSING");
                 } else if (!any_car && (now_ms - open_start_ms >= NO_PASS_TIMEOUT_MS)) {
                     ESP_LOGI(TAG, "No car passed (timeout) -> CLOSE BARRIER");
-                    close_and_reset(barrier, oled, dashboard, before_car, after_car, last_uid, state, action,
+                    close_and_reset(barrier, relay, oled, dashboard, before_car, after_car, last_uid, state, action,
                                     "TIMEOUT_CLOSE", "Khong co xe qua - tu dong");
                     prev_before_car = before_car;
                     prev_after_car = after_car;
@@ -459,7 +479,7 @@ extern "C" void app_main(void) {
                         close_note = "Xe da ra khoi bai - tra lai 1 cho trong";
                     }
 
-                    close_and_reset(barrier, oled, dashboard, before_car, after_car, last_uid, state, action,
+                    close_and_reset(barrier, relay, oled, dashboard, before_car, after_car, last_uid, state, action,
                                     close_evt, close_note);
                     prev_before_car = before_car;
                     prev_after_car = after_car;
