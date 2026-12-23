@@ -32,6 +32,7 @@ TEST_CASE("MqttDashboard whitelist and slot counters", "[mqtt_dashboard][unit]")
     cfg.manage_wifi = false;
     cfg.total_slots = 3;
     cfg.require_whitelist = true;
+    cfg.enable_nvs_persistence = false;
 
     MqttDashboard dash(cfg);
 
@@ -48,6 +49,11 @@ TEST_CASE("MqttDashboard whitelist and slot counters", "[mqtt_dashboard][unit]")
     TEST_ASSERT_EQUAL_UINT32(0, dash.card_count());
     TEST_ASSERT_FALSE(dash.is_card_authorized(uid1));
 
+    TEST_ASSERT_EQUAL(ESP_OK, dash.add_card(uid1, "Xe A"));
+    TEST_ASSERT_EQUAL(ESP_OK, dash.add_card(uid2, "Xe B"));
+    dash.clear_cards();
+    TEST_ASSERT_EQUAL_UINT32(0, dash.card_count());
+
     dash.set_whitelist_required(false);
     TEST_ASSERT_TRUE(dash.is_card_authorized(uid2));
 
@@ -57,6 +63,52 @@ TEST_CASE("MqttDashboard whitelist and slot counters", "[mqtt_dashboard][unit]")
     dash.increment_occupied();
     TEST_ASSERT_EQUAL_UINT8(3, dash.get_status().occupied_slots);
 
-    dash.decrement_occupied();
+    // Reducing total capacity clamps occupied_slots cleanly
+    dash.set_slots(3, 2);
+    TEST_ASSERT_EQUAL_UINT8(2, dash.get_status().total_slots);
     TEST_ASSERT_EQUAL_UINT8(2, dash.get_status().occupied_slots);
+
+    dash.decrement_occupied();
+    TEST_ASSERT_EQUAL_UINT8(1, dash.get_status().occupied_slots);
+}
+
+TEST_CASE("MqttDashboard gate mode, dynamic timers, and offline event buffer", "[mqtt_dashboard][unit]") {
+    MqttDashboardConfig cfg{};
+    cfg.manage_wifi = false;
+    cfg.total_slots = 6;
+    cfg.enable_nvs_persistence = false;
+
+    MqttDashboard dash(cfg);
+
+    GateOperatingMode mode = GateOperatingMode::AUTO;
+    TEST_ASSERT_TRUE(MqttDashboard::parse_gate_mode("HOLD_OPEN", &mode));
+    TEST_ASSERT_EQUAL(static_cast<int>(GateOperatingMode::HOLD_OPEN), static_cast<int>(mode));
+    TEST_ASSERT_EQUAL_STRING("HOLD_OPEN", MqttDashboard::gate_mode_to_str(mode));
+
+    TEST_ASSERT_TRUE(MqttDashboard::parse_gate_mode("locked", &mode));
+    TEST_ASSERT_EQUAL(static_cast<int>(GateOperatingMode::LOCKED), static_cast<int>(mode));
+    TEST_ASSERT_FALSE(MqttDashboard::parse_gate_mode("UNKNOWN", &mode));
+
+    dash.set_gate_mode(GateOperatingMode::LOCKED);
+    TEST_ASSERT_EQUAL(static_cast<int>(GateOperatingMode::LOCKED),
+                      static_cast<int>(dash.get_status().gate_mode));
+
+    // Timer clamping
+    dash.set_timings(50, 999999);
+    TEST_ASSERT_EQUAL_UINT32(MqttDashboard::MIN_CLOSE_DELAY_MS, dash.get_status().close_delay_ms);
+    TEST_ASSERT_EQUAL_UINT32(MqttDashboard::MAX_NO_PASS_TIMEOUT_MS,
+                             dash.get_status().no_pass_timeout_ms);
+
+    dash.set_timings(2500, 12000);
+    TEST_ASSERT_EQUAL_UINT32(2500, dash.get_status().close_delay_ms);
+    TEST_ASSERT_EQUAL_UINT32(12000, dash.get_status().no_pass_timeout_ms);
+
+    // Offline event ring buffer captures events when server is down and caps at MAX_OFFLINE_EVENTS
+    for (size_t i = 0; i < MqttDashboard::MAX_OFFLINE_EVENTS + 5; ++i) {
+        TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE,
+                          dash.publish_event("CAR_ENTERED", "11:22:33:44", "Offline test"));
+    }
+    TEST_ASSERT_EQUAL_UINT32(MqttDashboard::MAX_OFFLINE_EVENTS, dash.offline_event_count());
+    TEST_ASSERT_EQUAL_UINT8(MqttDashboard::MAX_OFFLINE_EVENTS,
+                            dash.get_status().offline_queue_count);
 }

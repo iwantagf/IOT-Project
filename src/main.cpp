@@ -7,6 +7,7 @@
 #include "driver/spi_master.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -24,14 +25,22 @@ constexpr const char* TAG = "MAIN";
 // ====== CẤU HÌNH MẠNG LAN & MQTT ======
 constexpr const char* WIFI_SSID = "Hust";
 constexpr const char* WIFI_PASS = "66668888@";
-constexpr const char* MQTT_BROKER_URI = "mqtt://192.168.1.134:1883";  // Đổi thành IP LAN máy chạy Mosquitto
+constexpr const char* MQTT_BROKER_URI = "mqtt://192.168.1.134:1883";  // IP LAN máy chạy Mosquitto chính
+constexpr const char* MQTT_BACKUP_BROKER_URI = "";                    // IP Broker dự phòng (để "" nếu không dùng)
 constexpr uint16_t DASHBOARD_WEB_PORT = 8000;
 constexpr const char* MQTT_TOPIC_PREFIX = "smart_parking/gate1";
 constexpr uint8_t TOTAL_PARKING_SLOTS = 6;
 
 constexpr uint32_t IR_DEBOUNCE_MS = 50;
-constexpr int64_t CLOSE_DELAY_MS = 1000;      // Đợi 1s sau khi xe qua hẳn mới đóng
-constexpr int64_t NO_PASS_TIMEOUT_MS = 8000;  // Tự đóng nếu quẹt thẻ mà xe không đi qua
+constexpr uint32_t RELAY_DENIED_PULSE_MS = 180;
+constexpr uint32_t RELAY_DENIED_GAP_MS = 120;
+constexpr int RELAY_DENIED_PULSES = 3;
+constexpr uint32_t RELAY_FULL_PULSE_MS = 350;
+constexpr uint32_t RELAY_FULL_GAP_MS = 180;
+constexpr int RELAY_FULL_PULSES = 2;
+constexpr int64_t FULL_ALERT_COOLDOWN_MS = 5000;  // Tránh lặp còi liên tục khi xe đứng chờ trước IR lúc bãi đầy
+constexpr uint32_t DEFAULT_CLOSE_DELAY_MS = 1000;      // Đợi 1s sau khi xe qua hẳn mới đóng
+constexpr uint32_t DEFAULT_NO_PASS_TIMEOUT_MS = 8000;  // Tự đóng nếu quẹt thẻ mà xe không đi qua
 constexpr int64_t RFID_POLL_INTERVAL_MS = 100;
 constexpr int64_t SAME_CARD_COOLDOWN_MS = 1500;  // Tránh nhận đúp cùng 1 thẻ ngay sau khi đóng barie
 constexpr uint32_t LOOP_DELAY_MS = 20;
@@ -98,29 +107,40 @@ void show_idle_screen(LCDI2C& oled,
                       bool car_at_entry,
                       bool car_at_exit,
                       uint8_t free_slots,
-                      uint8_t total_slots) {
+                      uint8_t total_slots,
+                      GateOperatingMode mode,
+                      bool mqtt_online) {
     char slot_buf[22];
     std::snprintf(slot_buf, sizeof(slot_buf), "SLOTS: %u/%u FREE",
                   static_cast<unsigned>(free_slots), static_cast<unsigned>(total_slots));
 
-    const char* status_line = "BARRIER: CLOSED";
-    if (car_at_entry && car_at_exit) {
-        status_line = "CAR DETECTED: IN/OUT";
+    const char* line2 = "BARRIER: CLOSED";
+    const char* line4 = (free_slots == 0) ? "PARKING FULL!" : "SCAN RFID CARD...";
+
+    if (mode == GateOperatingMode::HOLD_OPEN) {
+        line2 = "MODE: HOLD OPEN";
+        line4 = "FREE PASS ACTIVE";
+    } else if (mode == GateOperatingMode::LOCKED) {
+        line2 = "MODE: GATE LOCKED";
+        line4 = "MAINTENANCE MODE";
+    } else if (car_at_entry && car_at_exit) {
+        line2 = "CAR DETECTED: IN/OUT";
     } else if (car_at_entry) {
-        status_line = "CAR DETECTED: IN!";
+        line2 = "CAR DETECTED: IN!";
     } else if (car_at_exit) {
-        status_line = "CAR DETECTED: OUT!";
+        line2 = "CAR DETECTED: OUT!";
     }
 
-    oled.print_line(0, "SMART PARKING");
-    oled.print_line(2, status_line);
-    oled.print_line(4, free_slots == 0 ? "PARKING FULL!" : "SCAN RFID CARD...");
+    oled.print_line(0, mqtt_online ? "SMART PARKING" : "SMART PARKING - OFF");
+    oled.print_line(2, line2);
+    oled.print_line(4, line4);
     oled.print_line(6, slot_buf);
 }
 
 void show_open_screen(LCDI2C& oled,
                       const std::array<uint8_t, 4>& uid,
-                      const char* status_line) {
+                      const char* status_line,
+                      bool mqtt_online) {
     char uid_buf[22];
     if (uid == std::array<uint8_t, 4>{0, 0, 0, 0}) {
         std::snprintf(uid_buf, sizeof(uid_buf), "UID: REMOTE");
@@ -129,14 +149,36 @@ void show_open_screen(LCDI2C& oled,
                       uid[0], uid[1], uid[2], uid[3]);
     }
 
-    oled.print_line(0, "SMART PARKING");
+    oled.print_line(0, mqtt_online ? "SMART PARKING" : "SMART PARKING - OFF");
     oled.print_line(2, "BARRIER: OPEN");
     oled.print_line(4, status_line);
     oled.print_line(6, uid_buf);
 }
 
+void signal_relay_pattern(RelayCtrl& alert_relay, int pulses, uint32_t on_ms, uint32_t off_ms) {
+    for (int i = 0; i < pulses; ++i) {
+        if (alert_relay.pulse(on_ms) != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to pulse alert relay");
+            break;
+        }
+        if (i + 1 < pulses) {
+            vTaskDelay(pdMS_TO_TICKS(off_ms));
+        }
+    }
+    alert_relay.off();
+}
+
+void signal_card_denied(RelayCtrl& alert_relay) {
+    signal_relay_pattern(alert_relay, RELAY_DENIED_PULSES, RELAY_DENIED_PULSE_MS, RELAY_DENIED_GAP_MS);
+}
+
+void signal_parking_full(RelayCtrl& alert_relay) {
+    signal_relay_pattern(alert_relay, RELAY_FULL_PULSES, RELAY_FULL_PULSE_MS, RELAY_FULL_GAP_MS);
+}
+
 void close_and_reset(ServoBarrier& barrier,
                      RelayCtrl& relay,
+                     RelayCtrl& alert_relay,
                      LCDI2C& oled,
                      MqttDashboard& dashboard,
                      bool car_at_entry,
@@ -153,6 +195,7 @@ void close_and_reset(ServoBarrier& barrier,
     if (relay.off() != ESP_OK) {
         ESP_LOGE(TAG, "Failed to turn relay off");
     }
+    dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
 
     if (last_uid == std::array<uint8_t, 4>{0, 0, 0, 0}) {
         dashboard.publish_event(event_name, "---", event_note);
@@ -168,7 +211,13 @@ void close_and_reset(ServoBarrier& barrier,
     const ParkingStatus st = dashboard.get_status();
     const uint8_t free_slots =
         (st.total_slots >= st.occupied_slots) ? (st.total_slots - st.occupied_slots) : 0;
-    show_idle_screen(oled, car_at_entry, car_at_exit, free_slots, st.total_slots);
+    show_idle_screen(oled,
+                     car_at_entry,
+                     car_at_exit,
+                     free_slots,
+                     st.total_slots,
+                     st.gate_mode,
+                     dashboard.is_mqtt_connected());
 }
 
 }  // namespace
@@ -236,25 +285,36 @@ extern "C" void app_main(void) {
         return;
     }
 
-    // 5. Khởi tạo Relay điều khiển đèn / thiết bị làn xe (IN1=GPIO26, Active-LOW)
+    // 5. Khởi tạo Module 2 Relay (IN1=GPIO26: đèn làn xe, IN2=GPIO27: báo lỗi, Active-LOW)
     RelayCtrl relay(GPIO_NUM_26, true);
+    RelayCtrl alert_relay(GPIO_NUM_27, true);
     err = relay.init();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Relay init failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Relay IN1 (GPIO26) init failed: %s", esp_err_to_name(err));
         oled.print_line(2, "RELAY INIT FAILED!");
         return;
     }
+    err = alert_relay.init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Relay IN2 (GPIO27) init failed: %s", esp_err_to_name(err));
+        oled.print_line(2, "RELAY2 INIT FAIL!");
+        return;
+    }
 
-    // 6. Khởi tạo MQTT Dashboard (mạng LAN)
+    // 6. Khởi tạo MQTT Dashboard (mạng LAN + NVS Persistence + Fail-Safe)
     MqttDashboardConfig dash_cfg{};
     dash_cfg.manage_wifi = true;
     dash_cfg.wifi_ssid = WIFI_SSID;
     dash_cfg.wifi_password = WIFI_PASS;
     dash_cfg.broker_uri = MQTT_BROKER_URI;
+    dash_cfg.backup_broker_uri = MQTT_BACKUP_BROKER_URI;
     dash_cfg.dashboard_web_port = DASHBOARD_WEB_PORT;
     dash_cfg.topic_prefix = MQTT_TOPIC_PREFIX;
     dash_cfg.total_slots = TOTAL_PARKING_SLOTS;
     dash_cfg.require_whitelist = false;
+    dash_cfg.close_delay_ms = DEFAULT_CLOSE_DELAY_MS;
+    dash_cfg.no_pass_timeout_ms = DEFAULT_NO_PASS_TIMEOUT_MS;
+    dash_cfg.enable_nvs_persistence = true;
 
     static MqttDashboard dashboard(dash_cfg);
     err = dashboard.init();
@@ -266,7 +326,7 @@ extern "C" void app_main(void) {
         ESP_LOGI(TAG, ">>> Truy cap Dashboard LAN tai: %s", dash_url);
     }
 
-    // 6. Vào trạng thái chờ
+    // 7. Vào trạng thái chờ (khôi phục cấu hình bền vững từ NVS nếu có)
     GateState state = GateState::IDLE;
     GateAction action = GateAction::NONE;
     ParkedTracker parked{};
@@ -274,29 +334,127 @@ extern "C" void app_main(void) {
     bool opened_with_before = false;
     bool prev_before_car = ir_before.is_detected();
     bool prev_after_car = ir_after.is_detected();
-    uint8_t prev_occupied = 0;
+
+    ParkingStatus init_st = dashboard.get_status();
+    uint8_t prev_occupied = init_st.occupied_slots;
+    uint8_t prev_total_slots = init_st.total_slots;
+    GateOperatingMode prev_gate_mode = init_st.gate_mode;
+    bool prev_mqtt_online = dashboard.is_mqtt_connected();
+
     std::array<uint8_t, 4> last_uid{};
     std::array<uint8_t, 4> cooldown_uid{};
     int64_t cooldown_until_ms = 0;
+    int64_t full_alert_until_ms = 0;
     int64_t open_start_ms = 0;
     int64_t clear_start_ms = 0;
     int64_t last_rfid_poll_ms = 0;
 
+    // Nếu trước khi mất điện đang ở chế độ HOLD_OPEN -> mở lại barie ngay
+    if (init_st.gate_mode == GateOperatingMode::HOLD_OPEN) {
+        if (barrier.open() == ESP_OK) {
+            relay.on();
+            dashboard.set_barrier_state(true, "HOLD_OPEN");
+        }
+    } else {
+        dashboard.set_barrier_state(false, "IDLE");
+    }
+
     dashboard.set_ir_state(prev_before_car, prev_after_car);
-    dashboard.set_barrier_state(false, "IDLE");
-    show_idle_screen(oled, prev_before_car, prev_after_car, TOTAL_PARKING_SLOTS, TOTAL_PARKING_SLOTS);
+    dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
+
+    const uint8_t init_free = (init_st.total_slots >= init_st.occupied_slots)
+                                  ? (init_st.total_slots - init_st.occupied_slots)
+                                  : 0;
+    show_idle_screen(oled,
+                     prev_before_car,
+                     prev_after_car,
+                     init_free,
+                     init_st.total_slots,
+                     init_st.gate_mode,
+                     prev_mqtt_online);
     ESP_LOGI(TAG, "System ready. Waiting for car / RFID card / MQTT command...");
 
     while (true) {
+        dashboard.poll_maintenance();
+
         bool before_car = false;
         bool after_car = false;
         ir_before.update(&before_car);
         ir_after.update(&after_car);
 
         dashboard.set_ir_state(before_car, after_car);
+        dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
 
         const bool any_car = before_car || after_car;
         const int64_t now_ms = esp_timer_get_time() / 1000;
+        const bool mqtt_online = dashboard.is_mqtt_connected();
+
+        // Xử lý lệnh điều khiển Relay trực tiếp từ MQTT Dashboard
+        RelayCommand relay_cmd{};
+        if (dashboard.take_pending_relay_command(&relay_cmd)) {
+            if (relay_cmd.action == RelayCommandAction::TEST_ALARM) {
+                ESP_LOGI(TAG, "MQTT CMD -> TEST ALARM (Relay IN2)");
+                dashboard.publish_event("RELAY_TEST_ALARM", "---", "Test coi/den bao loi (IN2)");
+                signal_card_denied(alert_relay);
+            } else {
+                RelayCtrl& target = (relay_cmd.channel == 2) ? alert_relay : relay;
+                esp_err_t rerr = ESP_OK;
+                const char* act_name = "OFF";
+                switch (relay_cmd.action) {
+                    case RelayCommandAction::ON:
+                        rerr = target.on();
+                        act_name = "ON";
+                        break;
+                    case RelayCommandAction::OFF:
+                        rerr = target.off();
+                        act_name = "OFF";
+                        break;
+                    case RelayCommandAction::TOGGLE:
+                        rerr = target.toggle();
+                        act_name = target.is_on() ? "ON" : "OFF";
+                        break;
+                    case RelayCommandAction::PULSE:
+                        rerr = target.pulse(relay_cmd.pulse_ms);
+                        act_name = "PULSE";
+                        break;
+                    default:
+                        break;
+                }
+                if (rerr != ESP_OK) {
+                    ESP_LOGW(TAG, "Relay CH%u cmd failed: %s",
+                             static_cast<unsigned>(relay_cmd.channel), esp_err_to_name(rerr));
+                } else {
+                    char note[64]{};
+                    std::snprintf(note,
+                                  sizeof(note),
+                                  "Relay IN%u -> %s",
+                                  static_cast<unsigned>(relay_cmd.channel),
+                                  act_name);
+                    dashboard.publish_event("RELAY_CTRL", "---", note);
+                }
+            }
+            dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
+        }
+
+        // Xử lý lệnh hệ thống từ MQTT Dashboard (sync / reset_parked / reboot)
+        SystemCommandAction sys_cmd = SystemCommandAction::NONE;
+        if (dashboard.take_pending_system_command(&sys_cmd)) {
+            if (sys_cmd == SystemCommandAction::RESET_PARKED) {
+                parked.clear();
+                dashboard.publish_event("PARKED_RESET", "---", "Reset danh sach xe & so slot ve 0");
+                ESP_LOGI(TAG, "MQTT CMD -> RESET PARKED LIST");
+            } else if (sys_cmd == SystemCommandAction::REBOOT) {
+                ESP_LOGW(TAG, "MQTT CMD -> SYSTEM REBOOT");
+                oled.print_line(2, "SYSTEM REBOOTING...");
+                dashboard.publish_event("SYSTEM_REBOOT", "---", "Khoi dong lai ESP32 tu xa");
+                relay.off();
+                alert_relay.off();
+                vTaskDelay(pdMS_TO_TICKS(350));
+                esp_restart();
+            } else if (sys_cmd == SystemCommandAction::SYNC) {
+                ESP_LOGI(TAG, "MQTT CMD -> FORCE SYNC");
+            }
+        }
 
         // Xử lý lệnh điều khiển barie từ xa gửi từ MQTT Dashboard
         bool manual_open = false;
@@ -304,11 +462,12 @@ extern "C" void app_main(void) {
             if (manual_open && !barrier.is_open()) {
                 ESP_LOGI(TAG, "MQTT CMD -> OPEN BARRIER");
                 last_uid.fill(0);
-                show_open_screen(oled, last_uid, "REMOTE OPEN...");
+                show_open_screen(oled, last_uid, "REMOTE OPEN...", mqtt_online);
                 if (barrier.open() == ESP_OK) {
                     if (relay.on() != ESP_OK) {
                         ESP_LOGW(TAG, "Failed to turn relay on (remote)");
                     }
+                    dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
                     open_start_ms = now_ms;
                     state = GateState::WAIT_CAR_PASS;
                     action = GateAction::MANUAL;
@@ -320,8 +479,22 @@ extern "C" void app_main(void) {
                 }
             } else if (!manual_open && barrier.is_open()) {
                 ESP_LOGI(TAG, "MQTT CMD -> CLOSE BARRIER");
-                close_and_reset(barrier, relay, oled, dashboard, before_car, after_car, last_uid, state, action,
-                                "MANUAL_CLOSE", "Dong barie tu MQTT Dashboard");
+                // Nếu đang ở chế độ HOLD_OPEN mà bấm CLOSE -> đưa về AUTO
+                if (dashboard.get_status().gate_mode == GateOperatingMode::HOLD_OPEN) {
+                    dashboard.set_gate_mode(GateOperatingMode::AUTO);
+                }
+                close_and_reset(barrier,
+                                relay,
+                                alert_relay,
+                                oled,
+                                dashboard,
+                                before_car,
+                                after_car,
+                                last_uid,
+                                state,
+                                action,
+                                "MANUAL_CLOSE",
+                                "Dong barie tu MQTT Dashboard");
                 prev_before_car = before_car;
                 prev_after_car = after_car;
             }
@@ -332,6 +505,88 @@ extern "C" void app_main(void) {
                                        ? (cur_status.total_slots - cur_status.occupied_slots)
                                        : 0;
 
+        // Xử lý chuyển đổi chế độ vận hành cổng (AUTO / HOLD_OPEN / LOCKED)
+        if (cur_status.gate_mode != prev_gate_mode) {
+            const GateOperatingMode next_mode = cur_status.gate_mode;
+            prev_gate_mode = next_mode;
+
+            if (next_mode == GateOperatingMode::HOLD_OPEN) {
+                ESP_LOGI(TAG, "Gate mode -> HOLD_OPEN");
+                if (!barrier.is_open()) {
+                    if (barrier.open() == ESP_OK) {
+                        relay.on();
+                    }
+                } else {
+                    relay.on();
+                }
+                last_uid.fill(0);
+                state = GateState::IDLE;
+                action = GateAction::NONE;
+                dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
+                dashboard.set_barrier_state(barrier.is_open(), "HOLD_OPEN");
+                show_idle_screen(oled,
+                                 before_car,
+                                 after_car,
+                                 free_slots,
+                                 cur_status.total_slots,
+                                 next_mode,
+                                 mqtt_online);
+            } else if (next_mode == GateOperatingMode::LOCKED) {
+                ESP_LOGW(TAG, "Gate mode -> LOCKED");
+                if (barrier.is_open()) {
+                    close_and_reset(barrier,
+                                    relay,
+                                    alert_relay,
+                                    oled,
+                                    dashboard,
+                                    before_car,
+                                    after_car,
+                                    last_uid,
+                                    state,
+                                    action,
+                                    "LOCK_CLOSE",
+                                    "Khoa cong bao tri - dong barie");
+                } else {
+                    relay.off();
+                    dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
+                    dashboard.set_barrier_state(false, "LOCKED");
+                    show_idle_screen(oled,
+                                     before_car,
+                                     after_car,
+                                     free_slots,
+                                     cur_status.total_slots,
+                                     next_mode,
+                                     mqtt_online);
+                }
+            } else {
+                // Trở về AUTO
+                ESP_LOGI(TAG, "Gate mode -> AUTO");
+                if (barrier.is_open() && state == GateState::IDLE) {
+                    close_and_reset(barrier,
+                                    relay,
+                                    alert_relay,
+                                    oled,
+                                    dashboard,
+                                    before_car,
+                                    after_car,
+                                    last_uid,
+                                    state,
+                                    action,
+                                    "AUTO_CLOSE",
+                                    "Chuyen ve AUTO - dong barie");
+                } else {
+                    dashboard.set_barrier_state(barrier.is_open(), "IDLE");
+                    show_idle_screen(oled,
+                                     before_car,
+                                     after_car,
+                                     free_slots,
+                                     cur_status.total_slots,
+                                     next_mode,
+                                     mqtt_online);
+                }
+            }
+        }
+
         // Nếu người dùng bấm Reset 0 từ Dashboard -> xóa danh sách thẻ đang đỗ để đồng bộ
         if (cur_status.occupied_slots == 0 && prev_occupied > 0 && state == GateState::IDLE) {
             parked.clear();
@@ -340,17 +595,46 @@ extern "C" void app_main(void) {
 
         switch (state) {
             case GateState::IDLE: {
+                const bool car_just_arrived_entry = before_car && !prev_before_car;
                 if (before_car != prev_before_car || after_car != prev_after_car ||
-                    cur_status.occupied_slots != prev_occupied) {
+                    cur_status.occupied_slots != prev_occupied ||
+                    cur_status.total_slots != prev_total_slots ||
+                    mqtt_online != prev_mqtt_online) {
                     prev_before_car = before_car;
                     prev_after_car = after_car;
                     prev_occupied = cur_status.occupied_slots;
-                    show_idle_screen(oled, before_car, after_car, free_slots, cur_status.total_slots);
-                    ESP_LOGI(TAG, "IR_BEFORE: %s | IR_AFTER: %s | Free slots: %u/%u",
+                    prev_total_slots = cur_status.total_slots;
+                    prev_mqtt_online = mqtt_online;
+                    show_idle_screen(oled,
+                                     before_car,
+                                     after_car,
+                                     free_slots,
+                                     cur_status.total_slots,
+                                     cur_status.gate_mode,
+                                     mqtt_online);
+                    ESP_LOGI(TAG,
+                             "IR_BEFORE: %s | IR_AFTER: %s | Slots: %u/%u | Mode: %s | MQTT: %s",
                              before_car ? "CAR DETECTED" : "CLEAR",
                              after_car ? "CAR DETECTED" : "CLEAR",
                              static_cast<unsigned>(free_slots),
-                             static_cast<unsigned>(cur_status.total_slots));
+                             static_cast<unsigned>(cur_status.total_slots),
+                             MqttDashboard::gate_mode_to_str(cur_status.gate_mode),
+                             mqtt_online ? "ON" : "OFF");
+                }
+
+                // Xe vừa tới đầu vào khi bãi đã FULL -> báo sớm bằng 2 xung dài Relay IN2
+                if (car_just_arrived_entry && free_slots == 0 &&
+                    cur_status.gate_mode == GateOperatingMode::AUTO &&
+                    now_ms >= full_alert_until_ms) {
+                    ESP_LOGW(TAG, "Car arrived at entry while parking FULL -> alert relay");
+                    dashboard.publish_event("PARKING_FULL", "---", "Xe den cong nhung bai da day");
+                    signal_parking_full(alert_relay);
+                    full_alert_until_ms = (esp_timer_get_time() / 1000) + FULL_ALERT_COOLDOWN_MS;
+                }
+
+                // Ở chế độ HOLD_OPEN barie đã mở thông làn -> không cần quẹt thẻ mở lại
+                if (cur_status.gate_mode == GateOperatingMode::HOLD_OPEN) {
+                    break;
                 }
 
                 if ((now_ms - last_rfid_poll_ms) >= RFID_POLL_INTERVAL_MS) {
@@ -364,6 +648,25 @@ extern "C" void app_main(void) {
                         }
 
                         dashboard.set_last_uid(uid);
+
+                        if (cur_status.gate_mode == GateOperatingMode::LOCKED) {
+                            ESP_LOGW(TAG, "Gate LOCKED -> reject card %02X:%02X:%02X:%02X",
+                                     uid[0], uid[1], uid[2], uid[3]);
+                            oled.print_line(4, "GATE LOCKED!");
+                            dashboard.publish_event("GATE_LOCKED", uid, "Cong dang khoa bao tri");
+                            signal_card_denied(alert_relay);
+                            cooldown_uid = uid;
+                            cooldown_until_ms = (esp_timer_get_time() / 1000) + SAME_CARD_COOLDOWN_MS;
+                            show_idle_screen(oled,
+                                             before_car,
+                                             after_car,
+                                             free_slots,
+                                             cur_status.total_slots,
+                                             cur_status.gate_mode,
+                                             mqtt_online);
+                            break;
+                        }
+
                         const bool is_exit = parked.is_inside(uid);
 
                         if (!is_exit && !dashboard.is_card_authorized(uid)) {
@@ -371,24 +674,45 @@ extern "C" void app_main(void) {
                                      uid[0], uid[1], uid[2], uid[3]);
                             oled.print_line(4, "CARD DENIED!");
                             dashboard.publish_event("CARD_DENIED", uid, "The chua co trong Whitelist");
-                            vTaskDelay(pdMS_TO_TICKS(800));
-                            show_idle_screen(oled, before_car, after_car, free_slots, cur_status.total_slots);
+                            signal_card_denied(alert_relay);
+                            cooldown_uid = uid;
+                            cooldown_until_ms = (esp_timer_get_time() / 1000) + SAME_CARD_COOLDOWN_MS;
+                            show_idle_screen(oled,
+                                             before_car,
+                                             after_car,
+                                             free_slots,
+                                             cur_status.total_slots,
+                                             cur_status.gate_mode,
+                                             mqtt_online);
                         } else if (!is_exit && free_slots == 0) {
                             ESP_LOGW(TAG, "Parking FULL -> reject entry");
                             oled.print_line(4, "PARKING FULL!");
                             dashboard.publish_event("PARKING_FULL", uid, "Bai het cho trong");
-                            vTaskDelay(pdMS_TO_TICKS(800));
-                            show_idle_screen(oled, before_car, after_car, free_slots, cur_status.total_slots);
+                            signal_parking_full(alert_relay);
+                            cooldown_uid = uid;
+                            cooldown_until_ms = (esp_timer_get_time() / 1000) + SAME_CARD_COOLDOWN_MS;
+                            full_alert_until_ms = (esp_timer_get_time() / 1000) + FULL_ALERT_COOLDOWN_MS;
+                            show_idle_screen(oled,
+                                             before_car,
+                                             after_car,
+                                             free_slots,
+                                             cur_status.total_slots,
+                                             cur_status.gate_mode,
+                                             mqtt_online);
                         } else {
                             ESP_LOGI(TAG, "Card UID: %02X:%02X:%02X:%02X -> %s OPEN BARRIER",
                                      uid[0], uid[1], uid[2], uid[3], is_exit ? "EXIT" : "ENTRY");
                             last_uid = uid;
-                            show_open_screen(oled, uid, is_exit ? "EXIT - GOODBYE!" : "PLEASE ENTER...");
+                            show_open_screen(oled,
+                                             uid,
+                                             is_exit ? "EXIT - GOODBYE!" : "PLEASE ENTER...",
+                                             mqtt_online);
 
                             if (barrier.open() == ESP_OK) {
                                 if (relay.on() != ESP_OK) {
                                     ESP_LOGW(TAG, "Failed to turn relay on");
                                 }
+                                dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
                                 open_start_ms = now_ms;
                                 state = GateState::WAIT_CAR_PASS;
                                 action = is_exit ? GateAction::EXIT : GateAction::ENTRY;
@@ -401,7 +725,13 @@ extern "C" void app_main(void) {
                                     is_exit ? "Quet the ra - mo barie" : "Quet the vao - mo barie");
                             } else {
                                 ESP_LOGE(TAG, "Failed to open barrier");
-                                show_idle_screen(oled, before_car, after_car, free_slots, cur_status.total_slots);
+                                show_idle_screen(oled,
+                                                 before_car,
+                                                 after_car,
+                                                 free_slots,
+                                                 cur_status.total_slots,
+                                                 cur_status.gate_mode,
+                                                 mqtt_online);
                             }
                         }
                     } else if (err != ESP_ERR_NOT_FOUND) {
@@ -426,14 +756,27 @@ extern "C" void app_main(void) {
                 if (car_entered_gate) {
                     ESP_LOGI(TAG, "Car passing gate (%s)",
                              action == GateAction::EXIT ? "EXIT" : "ENTRY");
-                    show_open_screen(oled, last_uid,
-                                     action == GateAction::EXIT ? "CAR EXITING..." : "CAR PASSING...");
+                    show_open_screen(oled,
+                                     last_uid,
+                                     action == GateAction::EXIT ? "CAR EXITING..." : "CAR PASSING...",
+                                     mqtt_online);
                     state = GateState::CAR_PASSING;
                     dashboard.set_barrier_state(true, "CAR_PASSING");
-                } else if (!any_car && (now_ms - open_start_ms >= NO_PASS_TIMEOUT_MS)) {
+                } else if (!any_car &&
+                           (now_ms - open_start_ms >= static_cast<int64_t>(cur_status.no_pass_timeout_ms))) {
                     ESP_LOGI(TAG, "No car passed (timeout) -> CLOSE BARRIER");
-                    close_and_reset(barrier, relay, oled, dashboard, before_car, after_car, last_uid, state, action,
-                                    "TIMEOUT_CLOSE", "Khong co xe qua - tu dong");
+                    close_and_reset(barrier,
+                                    relay,
+                                    alert_relay,
+                                    oled,
+                                    dashboard,
+                                    before_car,
+                                    after_car,
+                                    last_uid,
+                                    state,
+                                    action,
+                                    "TIMEOUT_CLOSE",
+                                    "Khong co xe qua - tu dong");
                     prev_before_car = before_car;
                     prev_after_car = after_car;
                 }
@@ -442,8 +785,8 @@ extern "C" void app_main(void) {
 
             case GateState::CAR_PASSING: {
                 if (!any_car) {
-                    ESP_LOGI(TAG, "Car cleared both IRs -> wait %lld ms to close",
-                             static_cast<long long>(CLOSE_DELAY_MS));
+                    ESP_LOGI(TAG, "Car cleared both IRs -> wait %u ms to close",
+                             static_cast<unsigned>(cur_status.close_delay_ms));
                     clear_start_ms = now_ms;
                     state = GateState::WAIT_CLOSE_DELAY;
                     dashboard.set_barrier_state(true, "WAIT_CLOSE_DELAY");
@@ -456,7 +799,7 @@ extern "C" void app_main(void) {
                     ESP_LOGW(TAG, "Object detected again -> hold barrier open");
                     state = GateState::CAR_PASSING;
                     dashboard.set_barrier_state(true, "CAR_PASSING");
-                } else if ((now_ms - clear_start_ms) >= CLOSE_DELAY_MS) {
+                } else if ((now_ms - clear_start_ms) >= static_cast<int64_t>(cur_status.close_delay_ms)) {
                     ESP_LOGI(TAG, "Safe to close -> CLOSE BARRIER");
                     const char* close_evt = "BARRIER_CLOSED";
                     const char* close_note = "Dong barie";
@@ -479,8 +822,18 @@ extern "C" void app_main(void) {
                         close_note = "Xe da ra khoi bai - tra lai 1 cho trong";
                     }
 
-                    close_and_reset(barrier, relay, oled, dashboard, before_car, after_car, last_uid, state, action,
-                                    close_evt, close_note);
+                    close_and_reset(barrier,
+                                    relay,
+                                    alert_relay,
+                                    oled,
+                                    dashboard,
+                                    before_car,
+                                    after_car,
+                                    last_uid,
+                                    state,
+                                    action,
+                                    close_evt,
+                                    close_note);
                     prev_before_car = before_car;
                     prev_after_car = after_car;
                     prev_occupied = dashboard.get_status().occupied_slots;

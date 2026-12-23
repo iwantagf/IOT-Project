@@ -459,7 +459,7 @@ html, body {
 
 .broker-grid {
   display: grid;
-  grid-template-columns: 2fr 1.4fr 1fr 1fr auto auto;
+  grid-template-columns: 1.6fr 1.6fr 1.2fr 0.9fr 0.9fr auto auto auto;
   gap: 8px;
   margin-top: 8px;
 }
@@ -1149,13 +1149,15 @@ tbody tr:hover {
 
     <!-- COLLAPSIBLE LAN BROKER CONFIG PANEL -->
     <section id="brokerDrawer" class="broker-drawer">
-      <div class="kicker">LAN MQTT BROKER CONFIGURATION (WEBSOCKET)</div>
+      <div class="kicker">LAN MQTT BROKER CONFIGURATION (WEBSOCKET + FAILOVER BACKUP)</div>
       <div class="broker-grid">
-        <input id="inBroker" class="input" type="text" placeholder="ws://192.168.1.100:9001">
+        <input id="inBroker" class="input" type="text" placeholder="PRIMARY: ws://192.168.1.100:9001">
+        <input id="inBackupBroker" class="input" type="text" placeholder="BACKUP (OPT): ws://192.168.1.101:9001">
         <input id="inPrefix" class="input" type="text" placeholder="smart_parking/gate1">
         <input id="inUser" class="input" type="text" placeholder="USERNAME (OPT)">
         <input id="inPass" class="input" type="password" placeholder="PASSWORD (OPT)">
-        <button class="btn btn-primary" onclick="connectMqtt()">CONNECT</button>
+        <button class="btn btn-primary" onclick="connectMqtt(0)">CONNECT</button>
+        <button class="btn" onclick="switchBrokerManual()" title="Switch Primary/Backup Broker">FAILOVER</button>
         <button class="btn" onclick="toggleBrokerDrawer()">CLOSE</button>
       </div>
     </section>
@@ -1293,6 +1295,57 @@ tbody tr:hover {
 
             <div class="ctrl-row">
               <div>
+                <div class="kicker">TOTAL SLOT CAPACITY</div>
+                <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">PERSISTED IN ESP32 NVS (1-200)</div>
+              </div>
+              <div class="btn-group">
+                <button class="btn" onclick="nudgeTotalSlots(-1)">-</button>
+                <input id="inTotalSlots" class="input mono" type="number" min="1" max="200" value="6" style="width:62px;text-align:center">
+                <button class="btn" onclick="nudgeTotalSlots(1)">+</button>
+                <button class="btn btn-primary" onclick="applyTotalSlots()">SET</button>
+              </div>
+            </div>
+
+            <div class="ctrl-row">
+              <div>
+                <div class="kicker">GATE OPERATING MODE</div>
+                <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">ACTIVE: <strong id="gateModeTxt">AUTO</strong></div>
+              </div>
+              <div class="btn-group">
+                <button id="modeAutoBtn" class="btn" onclick="setGateMode('AUTO')">AUTO</button>
+                <button id="modeHoldBtn" class="btn" onclick="setGateMode('HOLD_OPEN')">HOLD</button>
+                <button id="modeLockBtn" class="btn" onclick="setGateMode('LOCKED')">LOCK</button>
+              </div>
+            </div>
+
+            <div class="ctrl-row">
+              <div>
+                <div class="kicker">RELAY CHANNELS (G26 / G27)</div>
+                <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">
+                  IN1: <strong id="relay1Txt">OFF</strong> · IN2: <strong id="relay2Txt">OFF</strong>
+                </div>
+              </div>
+              <div class="btn-group">
+                <button class="btn" onclick="toggleRelay(1)">IN1</button>
+                <button class="btn" onclick="toggleRelay(2)">IN2</button>
+                <button class="btn btn-err" onclick="testAlarm()">ALARM</button>
+              </div>
+            </div>
+
+            <div class="ctrl-row">
+              <div>
+                <div class="kicker">GATE TIMERS (MS)</div>
+                <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">CLOSE DELAY / NO-PASS TIMEOUT</div>
+              </div>
+              <div class="btn-group">
+                <input id="inCloseDelay" class="input mono" type="number" min="200" max="15000" step="100" value="1000" title="Close delay (ms)" style="width:70px;text-align:center">
+                <input id="inNoPassTimeout" class="input mono" type="number" min="2000" max="60000" step="500" value="8000" title="No-pass timeout (ms)" style="width:74px;text-align:center">
+                <button class="btn" onclick="applyTimings()">APPLY</button>
+              </div>
+            </div>
+
+            <div class="ctrl-row">
+              <div>
                 <div class="kicker">RFID WHITELIST MODE</div>
                 <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">REJECT UNREGISTERED CARDS</div>
               </div>
@@ -1300,6 +1353,20 @@ tbody tr:hover {
                 <span id="wlToggleDot" class="dot"></span>
                 <span id="wlToggleTxt">OFF</span>
               </button>
+            </div>
+
+            <div class="ctrl-row">
+              <div>
+                <div class="kicker">SYSTEM &amp; FAIL-SAFE</div>
+                <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">
+                  LINK: <strong id="activeBrokerTxt">PRIMARY</strong> · OFFLINE Q: <strong id="offlineQueueTxt">0</strong>
+                </div>
+              </div>
+              <div class="btn-group">
+                <button class="btn" onclick="sendSystemCmd('sync')">SYNC</button>
+                <button class="btn" onclick="sendSystemCmd('reset_parked')">CLR PARK</button>
+                <button class="btn btn-err" onclick="rebootEsp()">REBOOT</button>
+              </div>
             </div>
           </div>
 
@@ -1463,6 +1530,10 @@ let topicPrefix = DEFAULT_PREFIX;
 let latestStatus = null;
 let lastUidValue = '---';
 let whitelistRequired = false;
+let currentGateMode = 'AUTO';
+let activeBrokerIdx = 0;
+let reconnectFailures = 0;
+let lastStatusRxMs = 0;
 let cards = [];
 let logs = [];
 let streamFrames = [];
@@ -1477,10 +1548,21 @@ let cmdIndex = 0;
 const COMMANDS = [
   { label: 'OPEN BARRIER', kbd: 'GATE', run: () => sendBarrier('OPEN') },
   { label: 'CLOSE BARRIER', kbd: 'GATE', run: () => sendBarrier('CLOSE') },
+  { label: 'GATE MODE: AUTO', kbd: 'MODE', run: () => setGateMode('AUTO') },
+  { label: 'GATE MODE: HOLD OPEN (FREE PASS)', kbd: 'MODE', run: () => setGateMode('HOLD_OPEN') },
+  { label: 'GATE MODE: LOCKED (MAINTENANCE)', kbd: 'MODE', run: () => setGateMode('LOCKED') },
+  { label: 'TOGGLE RELAY IN1 (GPIO26)', kbd: 'RLY', run: () => toggleRelay(1) },
+  { label: 'TOGGLE RELAY IN2 (GPIO27)', kbd: 'RLY', run: () => toggleRelay(2) },
+  { label: 'TEST ALARM (RELAY IN2)', kbd: 'RLY', run: () => testAlarm() },
   { label: 'TOGGLE RFID WHITELIST', kbd: 'SEC', run: () => toggleWhitelist() },
   { label: 'INCREMENT OCCUPIED (+1)', kbd: 'SLOT', run: () => adjustSlots(1) },
   { label: 'DECREMENT OCCUPIED (-1)', kbd: 'SLOT', run: () => adjustSlots(-1) },
+  { label: 'INCREASE TOTAL SLOTS (+1)', kbd: 'SLOT', run: () => nudgeTotalSlots(1, true) },
+  { label: 'DECREASE TOTAL SLOTS (-1)', kbd: 'SLOT', run: () => nudgeTotalSlots(-1, true) },
   { label: 'RESET OCCUPIED SLOTS TO 0', kbd: 'SLOT', run: () => resetSlots() },
+  { label: 'FORCE SYNC STATE FROM ESP32', kbd: 'SYS', run: () => sendSystemCmd('sync') },
+  { label: 'REBOOT ESP32 CONTROLLER', kbd: 'SYS', run: () => rebootEsp() },
+  { label: 'SWITCH PRIMARY / BACKUP BROKER', kbd: 'NET', run: () => switchBrokerManual() },
   { label: 'CONFIGURE LAN MQTT BROKER', kbd: 'NET', run: () => toggleBrokerDrawer(true) },
   { label: 'RECONNECT MQTT BROKER', kbd: 'NET', run: () => connectMqtt() },
   { label: 'TOGGLE DARK / PAPER THEME', kbd: 'UI', run: () => toggleTheme() },
@@ -1590,8 +1672,54 @@ function focusUidInput() {
   document.getElementById('inUid').focus();
 }
 
-/* ================= MQTT CONNECTION ================= */
-function connectMqtt() {
+/* ================= MQTT CONNECTION & FAILOVER ================= */
+function getBrokerCandidates() {
+  const primary = document.getElementById('inBroker').value.trim() || DEFAULT_BROKER;
+  const backup = document.getElementById('inBackupBroker').value.trim();
+  return backup && backup !== primary ? [primary, backup] : [primary];
+}
+
+function switchBrokerManual() {
+  const brokers = getBrokerCandidates();
+  if (brokers.length < 2) {
+    toast('NO BACKUP BROKER CONFIGURED');
+    toggleBrokerDrawer(true);
+    return;
+  }
+  const nextIdx = activeBrokerIdx === 0 ? 1 : 0;
+  toast('FAILOVER // SWITCHING TO ' + (nextIdx === 1 ? 'BACKUP' : 'PRIMARY'));
+  connectMqtt(nextIdx);
+}
+
+function saveOfflineCache() {
+  try {
+    if (latestStatus) localStorage.setItem('sp_cache_status', JSON.stringify(latestStatus));
+    localStorage.setItem('sp_cache_cards', JSON.stringify(cards));
+    localStorage.setItem('sp_cache_logs', JSON.stringify(logs.slice(0, 60)));
+  } catch (e) {}
+}
+
+function restoreOfflineCache() {
+  try {
+    const cachedLogs = JSON.parse(localStorage.getItem('sp_cache_logs') || '[]');
+    if (Array.isArray(cachedLogs) && cachedLogs.length > 0) {
+      logs = cachedLogs;
+      renderLogs();
+    }
+    const cachedCards = JSON.parse(localStorage.getItem('sp_cache_cards') || '[]');
+    if (Array.isArray(cachedCards) && cachedCards.length > 0) {
+      cards = cachedCards;
+      receivedInitialCards = true;
+      renderCards();
+    }
+    const cachedStatus = JSON.parse(localStorage.getItem('sp_cache_status') || 'null');
+    if (cachedStatus && typeof cachedStatus === 'object') {
+      renderStatus(cachedStatus, true);
+    }
+  } catch (e) {}
+}
+
+function connectMqtt(targetIdx) {
   if (typeof mqtt === 'undefined') {
     setBrokerState('err', 'BROKER: LIB_ERR');
     setConnectionError('MQTT.JS FAILED TO LOAD');
@@ -1599,18 +1727,29 @@ function connectMqtt() {
     return;
   }
 
-  const brokerUrl = document.getElementById('inBroker').value.trim() || DEFAULT_BROKER;
+  const brokers = getBrokerCandidates();
+  if (typeof targetIdx === 'number') {
+    activeBrokerIdx = targetIdx < brokers.length ? targetIdx : 0;
+  } else if (activeBrokerIdx >= brokers.length) {
+    activeBrokerIdx = 0;
+  }
+
+  const primaryUrl = brokers[0];
+  const backupUrl = brokers[1] || '';
+  const brokerUrl = brokers[activeBrokerIdx];
   topicPrefix = cleanPrefix(document.getElementById('inPrefix').value);
   const username = document.getElementById('inUser').value.trim();
   const password = document.getElementById('inPass').value;
 
-  localStorage.setItem('sp_lan_broker', brokerUrl);
+  localStorage.setItem('sp_lan_broker', primaryUrl);
+  localStorage.setItem('sp_lan_backup_broker', backupUrl);
   localStorage.setItem('sp_lan_prefix', topicPrefix);
   localStorage.setItem('sp_lan_user', username);
 
   document.getElementById('bcPrefix').textContent = topicPrefix;
   const shortP = topicPrefix.split('/').pop() || topicPrefix;
   document.getElementById('sbPrefix').textContent = shortP;
+  document.getElementById('activeBrokerTxt').textContent = activeBrokerIdx === 1 ? 'BACKUP' : 'PRIMARY';
 
   if (client) {
     client.end(true);
@@ -1618,7 +1757,8 @@ function connectMqtt() {
   }
 
   brokerConnected = false;
-  setBrokerState('warn', 'BROKER: CONNECTING');
+  reconnectFailures = 0;
+  setBrokerState('warn', activeBrokerIdx === 1 ? 'BACKUP: CONNECTING' : 'BROKER: CONNECTING');
   setEspOnline(false);
   setConnectionError(null);
 
@@ -1646,7 +1786,8 @@ function connectMqtt() {
 
   client.on('connect', () => {
     brokerConnected = true;
-    setBrokerState('ok', 'BROKER: ONLINE');
+    reconnectFailures = 0;
+    setBrokerState('ok', activeBrokerIdx === 1 ? 'BACKUP: ONLINE' : 'BROKER: ONLINE');
     setConnectionError(null);
     client.subscribe([
       `${topicPrefix}/online`,
@@ -1654,20 +1795,28 @@ function connectMqtt() {
       `${topicPrefix}/event`,
       `${topicPrefix}/cards`,
     ]);
-    pushStream('SYS', `${topicPrefix}/#`, JSON.stringify({ subscribed: true, broker: brokerUrl }));
+    pushStream('SYS', `${topicPrefix}/#`, JSON.stringify({ subscribed: true, broker: brokerUrl, mode: activeBrokerIdx === 1 ? 'BACKUP' : 'PRIMARY' }));
     toast('MQTT CONNECTED // ' + brokerUrl);
   });
 
   client.on('reconnect', () => {
     brokerConnected = false;
-    setBrokerState('warn', 'BROKER: RETRYING');
+    reconnectFailures += 1;
+    setBrokerState('warn', `BROKER: RETRY #${reconnectFailures}`);
+    const latestBrokers = getBrokerCandidates();
+    if (latestBrokers.length > 1 && reconnectFailures >= 2) {
+      const nextIdx = activeBrokerIdx === 0 ? 1 : 0;
+      pushStream('SYS', 'FAILOVER', JSON.stringify({ from: brokerUrl, to: latestBrokers[nextIdx] }));
+      toast('SERVER DOWN // FAILOVER TO ' + (nextIdx === 1 ? 'BACKUP' : 'PRIMARY'));
+      connectMqtt(nextIdx);
+    }
   });
 
   client.on('close', () => {
     brokerConnected = false;
     setBrokerState('err', 'BROKER: OFFLINE');
     setEspOnline(false);
-    setConnectionError('DISCONNECTED FROM ' + brokerUrl);
+    setConnectionError('DISCONNECTED FROM ' + brokerUrl + ' (SHOWING CACHED STATE)');
     finishInitialLoadStates();
   });
 
@@ -1691,13 +1840,18 @@ function connectMqtt() {
       const data = JSON.parse(text);
       if (topic === `${topicPrefix}/status`) {
         receivedInitialStatus = true;
-        renderStatus(data);
+        lastStatusRxMs = Date.now();
+        setEspOnline(true);
+        renderStatus(data, false);
+        saveOfflineCache();
       } else if (topic === `${topicPrefix}/event`) {
         pushLog(data);
+        saveOfflineCache();
       } else if (topic === `${topicPrefix}/cards`) {
         receivedInitialCards = true;
         cards = Array.isArray(data.cards) ? data.cards : [];
         renderCards();
+        saveOfflineCache();
       }
     } catch (e) {
       pushStream('ERR', topic, 'JSON_PARSE_ERROR: ' + text);
@@ -1746,7 +1900,7 @@ function renderDefaultMetricsIfEmpty() {
   document.getElementById('kpiUidDelta').innerHTML = `<span>WHITELIST: --</span>`;
 }
 
-function renderStatus(d) {
+function renderStatus(d, fromCache) {
   latestStatus = d;
   const total = Number(d.total_slots) || 4;
   const occ = Number(d.occupied_slots) || 0;
@@ -1757,6 +1911,32 @@ function renderStatus(d) {
   document.getElementById('occCount').textContent = occ;
   document.getElementById('totCount').textContent = total;
 
+  const totalInp = document.getElementById('inTotalSlots');
+  if (totalInp && document.activeElement !== totalInp) totalInp.value = total;
+
+  const closeInp = document.getElementById('inCloseDelay');
+  if (closeInp && d.close_delay_ms && document.activeElement !== closeInp) closeInp.value = d.close_delay_ms;
+
+  const timeoutInp = document.getElementById('inNoPassTimeout');
+  if (timeoutInp && d.no_pass_timeout_ms && document.activeElement !== timeoutInp) timeoutInp.value = d.no_pass_timeout_ms;
+
+  // Operating Mode UI
+  currentGateMode = String(d.gate_mode || 'AUTO').toUpperCase();
+  document.getElementById('gateModeTxt').textContent = currentGateMode;
+  document.getElementById('modeAutoBtn').classList.toggle('btn-primary', currentGateMode === 'AUTO');
+  document.getElementById('modeHoldBtn').classList.toggle('btn-ok', currentGateMode === 'HOLD_OPEN');
+  document.getElementById('modeLockBtn').classList.toggle('btn-err', currentGateMode === 'LOCKED');
+
+  // Relay & Fail-Safe indicators
+  document.getElementById('relay1Txt').textContent = d.relay1_on ? 'ON' : 'OFF';
+  document.getElementById('relay2Txt').textContent = d.relay2_on ? 'ON' : 'OFF';
+  if (typeof d.offline_queue !== 'undefined') {
+    document.getElementById('offlineQueueTxt').textContent = Number(d.offline_queue) || 0;
+  }
+  if (typeof d.broker_index !== 'undefined') {
+    document.getElementById('activeBrokerTxt').textContent = Number(d.broker_index) === 1 ? 'BACKUP' : 'PRIMARY';
+  }
+
   // KPI 1: Available Slots (strictly 3 elements: label, big value, delta+bar)
   const slotColor = free === 0 ? 'var(--err)' : 'var(--text)';
   document.getElementById('kpiSlotsVal').innerHTML =
@@ -1764,7 +1944,7 @@ function renderStatus(d) {
   document.getElementById('kpiSlotsDelta').innerHTML =
     `<div style="width:100%">
        <div style="display:flex;justify-content:space-between">
-         <span>${pct}% OCCUPIED</span>
+         <span>${pct}% OCCUPIED${fromCache ? ' (CACHE)' : ''}</span>
          <span style="color:${free === 0 ? 'var(--err)' : 'var(--ok)'}">${free === 0 ? '▲ FULL' : '● OPEN'}</span>
        </div>
        <div class="flat-bar"><div class="flat-bar-fill ${free === 0 ? 'err' : 'ok'}" style="width:${pct}%"></div></div>
@@ -1775,7 +1955,7 @@ function renderStatus(d) {
   document.getElementById('kpiBarrierVal').innerHTML =
     `<span class="dot ${isOpen ? 'ok' : 'err'}"></span><span>${isOpen ? 'OPEN' : 'CLOSED'}</span>`;
   document.getElementById('kpiBarrierDelta').innerHTML =
-    `<span>STATE: ${esc(d.gate_state || 'IDLE')}</span><span>UP: ${fmtUptime(d.uptime_s || 0)}</span>`;
+    `<span>${esc(currentGateMode)} / ${esc(d.gate_state || 'IDLE')}</span><span>UP: ${fmtUptime(d.uptime_s || 0)}</span>`;
 
   // KPI 3: IR Sensors
   const irIn = Boolean(d.ir_before);
@@ -1949,23 +2129,28 @@ function clearStream() {
 function eventBadgeHtml(ev) {
   const up = String(ev || 'INFO').toUpperCase();
   if (up.includes('OPEN')) return `<span class="sem-badge sem-ok">● ${esc(up)}</span>`;
-  if (up.includes('DENIED') || up.includes('REMOVED') || up.includes('ERR')) return `<span class="sem-badge sem-err">▲ ${esc(up)}</span>`;
-  if (up.includes('CLOSE') || up.includes('TIMEOUT')) return `<span class="sem-badge sem-warn">◆ ${esc(up)}</span>`;
-  if (up.includes('CARD') || up.includes('SETTINGS')) return `<span class="sem-badge sem-accent">■ ${esc(up)}</span>`;
+  if (up.includes('DENIED') || up.includes('FULL') || up.includes('LOCK') || up.includes('REMOVED') || up.includes('ERR') || up.includes('ALARM')) return `<span class="sem-badge sem-err">▲ ${esc(up)}</span>`;
+  if (up.includes('CLOSE') || up.includes('TIMEOUT') || up.includes('REBOOT')) return `<span class="sem-badge sem-warn">◆ ${esc(up)}</span>`;
+  if (up.includes('CARD') || up.includes('SETTINGS') || up.includes('SLOT') || up.includes('MODE') || up.includes('RELAY')) return `<span class="sem-badge sem-accent">■ ${esc(up)}</span>`;
   return `<span class="sem-badge sem-muted">● ${esc(up)}</span>`;
 }
 
 function pushLog(ev) {
+  const name = String(ev.event || 'INFO').toUpperCase();
   logs.unshift({
     time: nowTimeStr(),
     uptime_s: ev.uptime_s || 0,
-    event: ev.event || 'INFO',
+    event: name,
     uid: ev.uid || '---',
     note: ev.note || '',
   });
   if (logs.length > 200) logs.pop();
   currentPage = 1;
   renderLogs();
+
+  if (!ev.buffered && (name === 'PARKING_FULL' || name === 'CARD_DENIED' || name === 'GATE_LOCKED')) {
+    toast(`ALERT // ${name}${ev.uid && ev.uid !== '---' ? ' (' + ev.uid + ')' : ''}`);
+  }
 }
 
 function renderLogs() {
@@ -2050,6 +2235,61 @@ function resetSlots() {
   if (publishCmd('cmd/slots', { occupied_slots: 0 })) {
     toast('TX // SLOTS RESET 0');
   }
+}
+
+function nudgeTotalSlots(delta, sendImmediately) {
+  const inp = document.getElementById('inTotalSlots');
+  const cur = Math.max(1, Math.min(200, (parseInt(inp.value, 10) || 6) + delta));
+  inp.value = cur;
+  if (sendImmediately) applyTotalSlots();
+}
+
+function applyTotalSlots() {
+  const inp = document.getElementById('inTotalSlots');
+  const total = Math.max(1, Math.min(200, parseInt(inp.value, 10) || 6));
+  inp.value = total;
+  if (publishCmd('cmd/slots', { total_slots: total })) {
+    toast('TX // TOTAL SLOTS = ' + total);
+  }
+}
+
+function setGateMode(mode) {
+  if (publishCmd('cmd/settings', { gate_mode: mode })) {
+    toast('TX // GATE MODE ' + mode);
+  }
+}
+
+function applyTimings() {
+  const closeMs = Math.max(200, Math.min(15000, parseInt(document.getElementById('inCloseDelay').value, 10) || 1000));
+  const timeoutMs = Math.max(2000, Math.min(60000, parseInt(document.getElementById('inNoPassTimeout').value, 10) || 8000));
+  document.getElementById('inCloseDelay').value = closeMs;
+  document.getElementById('inNoPassTimeout').value = timeoutMs;
+  if (publishCmd('cmd/settings', { close_delay_ms: closeMs, no_pass_timeout_ms: timeoutMs })) {
+    toast(`TX // TIMERS ${closeMs}ms / ${timeoutMs}ms`);
+  }
+}
+
+function toggleRelay(channel) {
+  if (publishCmd('cmd/relay', { channel, state: 'toggle' })) {
+    toast(`TX // RELAY IN${channel} TOGGLE`);
+  }
+}
+
+function testAlarm() {
+  if (publishCmd('cmd/relay', { action: 'test_alarm' })) {
+    toast('TX // RELAY TEST ALARM');
+  }
+}
+
+function sendSystemCmd(action) {
+  if (publishCmd('cmd/system', { action })) {
+    toast('TX // SYSTEM ' + action.toUpperCase());
+  }
+}
+
+function rebootEsp() {
+  if (!confirm('Khởi động lại ESP32 từ xa?')) return;
+  sendSystemCmd('reboot');
 }
 
 function toggleWhitelist() {
@@ -2159,10 +2399,21 @@ document.addEventListener('keydown', e => {
   }
 
   document.getElementById('inBroker').value = localStorage.getItem('sp_lan_broker') || DEFAULT_BROKER;
+  document.getElementById('inBackupBroker').value = localStorage.getItem('sp_lan_backup_broker') || '';
   document.getElementById('inPrefix').value = localStorage.getItem('sp_lan_prefix') || DEFAULT_PREFIX;
   document.getElementById('inUser').value = localStorage.getItem('sp_lan_user') || '';
 
-  connectMqtt();
+  restoreOfflineCache();
+  connectMqtt(0);
+
+  // Heartbeat watchdog: warn if ESP32 stops sending 15s heartbeats for > 40s
+  setInterval(() => {
+    if (brokerConnected && lastStatusRxMs > 0 && (Date.now() - lastStatusRxMs) > 40000) {
+      const dot = document.getElementById('espDot');
+      dot.className = 'dot warn';
+      document.getElementById('espTxt').textContent = 'ESP32: STALE';
+    }
+  }, 5000);
 })();
 </script>
 </body>

@@ -11,6 +11,34 @@
 #include "freertos/semphr.h"
 #include "mqtt_client.h"
 
+enum class GateOperatingMode : uint8_t {
+    AUTO = 0,       // Tự động theo RFID + IR
+    HOLD_OPEN = 1,  // Mở thông làn liên tục (sự kiện / khẩn cấp)
+    LOCKED = 2,     // Khóa bãi / bảo trì (từ chối thẻ quẹt mới)
+};
+
+enum class RelayCommandAction : uint8_t {
+    OFF = 0,
+    ON = 1,
+    TOGGLE = 2,
+    PULSE = 3,
+    TEST_ALARM = 4,
+};
+
+struct RelayCommand {
+    uint8_t channel = 1;  // 1 = IN1 (GPIO26), 2 = IN2 (GPIO27)
+    RelayCommandAction action = RelayCommandAction::OFF;
+    uint32_t pulse_ms = 500;
+};
+
+enum class SystemCommandAction : uint8_t {
+    NONE = 0,
+    SYNC = 1,
+    RESET_PARKED = 2,
+    CLEAR_CARDS = 3,
+    REBOOT = 4,
+};
+
 struct MqttDashboardConfig {
     bool manage_wifi = true;                        // false nếu đã tự khởi tạo Wi-Fi bên ngoài
     const char* wifi_ssid = "";                     // Tên Wi-Fi (STA)
@@ -18,6 +46,7 @@ struct MqttDashboardConfig {
 
     // IP máy tính chạy Mosquitto trong mạng LAN (xem bằng lệnh `hostname -I` hoặc `ip a`)
     const char* broker_uri = "mqtt://192.168.1.100:1883";
+    const char* backup_broker_uri = "";             // Broker dự phòng khi server chính sập (tùy chọn)
     uint16_t dashboard_web_port = 8000;             // Cổng web LAN (python3 -m http.server 8000)
     const char* username = "";                      // Tùy chọn (nếu dùng broker có xác thực)
     const char* password = "";                      // Tùy chọn
@@ -26,15 +55,26 @@ struct MqttDashboardConfig {
 
     uint8_t total_slots = 4;
     bool require_whitelist = false;
+    GateOperatingMode gate_mode = GateOperatingMode::AUTO;
+    uint32_t close_delay_ms = 1000;
+    uint32_t no_pass_timeout_ms = 8000;
+    bool enable_nvs_persistence = true;             // Lưu bền slots/whitelist/settings chống mất điện & sập server
 };
 
 struct ParkingStatus {
     bool barrier_open = false;
     bool ir_before = false;
     bool ir_after = false;
+    bool relay1_on = false;
+    bool relay2_on = false;
     uint8_t total_slots = 4;
     uint8_t occupied_slots = 0;
     bool require_whitelist = false;
+    GateOperatingMode gate_mode = GateOperatingMode::AUTO;
+    uint32_t close_delay_ms = 1000;
+    uint32_t no_pass_timeout_ms = 8000;
+    uint8_t active_broker_index = 0;  // 0 = primary, 1 = backup
+    uint8_t offline_queue_count = 0;
     std::array<char, 24> gate_state{};
     std::array<char, 20> last_uid{};
 };
@@ -45,9 +85,22 @@ struct AuthorizedCard {
     bool active = false;
 };
 
+struct BufferedEvent {
+    int64_t uptime_s = 0;
+    std::array<char, 32> event{};
+    std::array<char, 20> uid{};
+    std::array<char, 72> note{};
+    bool valid = false;
+};
+
 class MqttDashboard {
 public:
     static constexpr size_t MAX_CARDS = 32;
+    static constexpr size_t MAX_OFFLINE_EVENTS = 24;
+    static constexpr uint32_t MIN_CLOSE_DELAY_MS = 200;
+    static constexpr uint32_t MAX_CLOSE_DELAY_MS = 15000;
+    static constexpr uint32_t MIN_NO_PASS_TIMEOUT_MS = 2000;
+    static constexpr uint32_t MAX_NO_PASS_TIMEOUT_MS = 60000;
 
     using BarrierCommandCallback = esp_err_t (*)(bool open, void* user_ctx);
 
@@ -60,9 +113,14 @@ public:
     esp_err_t init();
     esp_err_t deinit();
 
+    // Gọi định kỳ trong vòng lặp chính: duy trì heartbeat, tự động thử lại Wi-Fi/failover khi server sập
+    void poll_maintenance();
+
     bool is_initialized() const { return initialized_; }
     bool is_wifi_connected() const;
     bool is_mqtt_connected() const;
+    uint8_t active_broker_index() const;
+    size_t offline_event_count() const;
     void get_esp_ip_str(char* out_buf, size_t buf_size) const;
     void get_dashboard_url(char* out_buf, size_t buf_size) const;
     void log_lan_access_info() const;
@@ -70,13 +128,16 @@ public:
     // Cập nhật trạng thái từ vòng lặp chính (tự publish MQTT khi có thay đổi)
     void set_barrier_state(bool open, const char* gate_state);
     void set_ir_state(bool before_car, bool after_car);
+    void set_relay_state(bool relay1_on, bool relay2_on);
     void set_last_uid(const std::array<uint8_t, 4>& uid);
     void set_slots(uint8_t occupied, uint8_t total);
     void increment_occupied();
     void decrement_occupied();
+    void set_gate_mode(GateOperatingMode mode);
+    void set_timings(uint32_t close_delay_ms, uint32_t no_pass_timeout_ms);
     ParkingStatus get_status() const;
 
-    // Publish chủ động lên MQTT Broker
+    // Publish chủ động lên MQTT Broker (tự buffer sự kiện vào RAM nếu server đang sập)
     esp_err_t publish_status();
     esp_err_t publish_event(const char* event, const char* uid, const char* note = "");
     esp_err_t publish_event(const char* event,
@@ -87,18 +148,21 @@ public:
     // Quản lý danh sách thẻ RFID hợp lệ (whitelist)
     esp_err_t add_card(const std::array<uint8_t, 4>& uid, const char* label = "");
     esp_err_t remove_card(const std::array<uint8_t, 4>& uid);
+    void clear_cards();
     bool is_card_authorized(const std::array<uint8_t, 4>& uid) const;
     bool is_whitelist_required() const;
     void set_whitelist_required(bool required);
     size_t card_count() const;
 
-    // Nhận lệnh điều khiển barie từ Dashboard MQTT:
-    // - Cách 1: Đăng ký callback trực tiếp
-    // - Cách 2: Poll take_pending_command() trong vòng lặp chính (an toàn luồng với Servo/OLED)
+    // Nhận lệnh điều khiển từ Dashboard MQTT (an toàn luồng với Servo/OLED/Relay)
     void set_barrier_callback(BarrierCommandCallback cb, void* user_ctx = nullptr);
     bool take_pending_command(bool* out_open);
+    bool take_pending_relay_command(RelayCommand* out_cmd);
+    bool take_pending_system_command(SystemCommandAction* out_action);
 
     // Tiện ích (public để tái sử dụng & unit test)
+    static const char* gate_mode_to_str(GateOperatingMode mode);
+    static bool parse_gate_mode(const char* str, GateOperatingMode* out_mode);
     static void format_uid(const std::array<uint8_t, 4>& uid, char* out_buf, size_t buf_size);
     static bool parse_uid(const char* str, std::array<uint8_t, 4>& out_uid);
     static void escape_json_string(const char* src, char* dst, size_t dst_size);
@@ -113,10 +177,21 @@ private:
     esp_err_t start_mqtt();
     void stop_mqtt();
 
+    void init_nvs_and_load();
+    void save_config_to_nvs();
+    void save_cards_to_nvs();
+
+    void queue_offline_event(const char* event, const char* uid, const char* note, int64_t uptime_s);
+    void flush_offline_events();
+    const char* current_broker_uri_unlocked() const;
+    bool has_backup_broker() const;
+    void maybe_failover_broker();
+
     bool lock() const;
     void unlock() const;
 
     void handle_mqtt_connected();
+    void handle_mqtt_disconnected();
     void handle_mqtt_message(const char* topic,
                              size_t topic_len,
                              const char* data,
@@ -126,6 +201,8 @@ private:
     void handle_slots_command(const char* json);
     void handle_cards_command(const char* json);
     void handle_settings_command(const char* json);
+    void handle_relay_command(const char* json);
+    void handle_system_command(const char* json);
 
     static void wifi_event_handler(void* arg,
                                    esp_event_base_t event_base,
@@ -146,9 +223,11 @@ private:
     MqttDashboardConfig cfg_;
     mutable SemaphoreHandle_t mutex_ = nullptr;
     bool initialized_ = false;
+    bool nvs_ready_ = false;
 
     bool wifi_started_ = false;
     bool wifi_connected_ = false;
+    int64_t last_wifi_retry_ms_ = 0;
     std::array<char, 20> esp_ip_{};
     esp_netif_t* sta_netif_ = nullptr;
     esp_event_handler_instance_t wifi_evt_instance_ = nullptr;
@@ -156,6 +235,10 @@ private:
 
     esp_mqtt_client_handle_t mqtt_client_ = nullptr;
     bool mqtt_connected_ = false;
+    uint8_t active_broker_index_ = 0;
+    uint8_t consecutive_disconnects_ = 0;
+    int64_t last_heartbeat_ms_ = 0;
+    int64_t last_mqtt_failover_ms_ = 0;
 
     std::array<char, 64> topic_prefix_{};
     std::array<char, 80> topic_online_{};
@@ -166,13 +249,25 @@ private:
     std::array<char, 80> topic_cmd_slots_{};
     std::array<char, 80> topic_cmd_cards_{};
     std::array<char, 80> topic_cmd_settings_{};
+    std::array<char, 80> topic_cmd_relay_{};
+    std::array<char, 80> topic_cmd_system_{};
     std::array<char, 32> client_id_{};
 
     ParkingStatus status_{};
     std::array<AuthorizedCard, MAX_CARDS> cards_{};
 
+    std::array<BufferedEvent, MAX_OFFLINE_EVENTS> offline_events_{};
+    size_t offline_head_ = 0;
+    size_t offline_count_ = 0;
+
     BarrierCommandCallback barrier_cb_ = nullptr;
     void* barrier_cb_ctx_ = nullptr;
     bool has_pending_cmd_ = false;
     bool pending_cmd_open_ = false;
+
+    bool has_pending_relay_cmd_ = false;
+    RelayCommand pending_relay_cmd_{};
+
+    bool has_pending_sys_cmd_ = false;
+    SystemCommandAction pending_sys_cmd_ = SystemCommandAction::NONE;
 };
