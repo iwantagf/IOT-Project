@@ -59,6 +59,12 @@ struct MqttDashboardConfig {
     uint32_t close_delay_ms = 1000;
     uint32_t no_pass_timeout_ms = 8000;
     bool enable_nvs_persistence = true;             // Lưu bền slots/whitelist/settings chống mất điện & sập server
+
+    // Xác thực Admin (SHA-256) cho mọi lệnh điều khiển gửi từ Server -> ESP32
+    // Mặc định: tài khoản "admin" / mật khẩu "admin" lưu dưới dạng SHA-256 (không lưu plaintext)
+    bool require_cmd_auth = true;
+    const char* admin_user_sha256 = "8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918";
+    const char* admin_pass_sha256 = "8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918";
 };
 
 struct ParkingStatus {
@@ -70,6 +76,7 @@ struct ParkingStatus {
     uint8_t total_slots = 4;
     uint8_t occupied_slots = 0;
     bool require_whitelist = false;
+    bool auth_required = true;
     GateOperatingMode gate_mode = GateOperatingMode::AUTO;
     uint32_t close_delay_ms = 1000;
     uint32_t no_pass_timeout_ms = 8000;
@@ -160,7 +167,15 @@ public:
     bool take_pending_relay_command(RelayCommand* out_cmd);
     bool take_pending_system_command(SystemCommandAction* out_action);
 
+    // Xác thực & quản lý tài khoản Admin (SHA-256) cho lệnh Server -> ESP32
+    bool verify_admin_hashes(const char* user_sha256, const char* pass_sha256) const;
+    bool verify_admin_credentials(const char* username, const char* password) const;
+    esp_err_t update_admin_hashes(const char* new_user_sha256, const char* new_pass_sha256);
+
     // Tiện ích (public để tái sử dụng & unit test)
+    static void sha256_hex(const char* input, char out_hex[65]);
+    static bool is_valid_sha256_hex(const char* hex);
+    static bool constant_time_equals(const char* a, const char* b);
     static const char* gate_mode_to_str(GateOperatingMode mode);
     static bool parse_gate_mode(const char* str, GateOperatingMode* out_mode);
     static void format_uid(const std::array<uint8_t, 4>& uid, char* out_buf, size_t buf_size);
@@ -180,6 +195,10 @@ private:
     void init_nvs_and_load();
     void save_config_to_nvs();
     void save_cards_to_nvs();
+    void save_auth_to_nvs();
+
+    bool verify_command_auth(const char* json) const;
+    void publish_auth_result(const char* req_id, const char* action, bool ok, const char* error = "");
 
     void queue_offline_event(const char* event, const char* uid, const char* note, int64_t uptime_s);
     void flush_offline_events();
@@ -203,6 +222,7 @@ private:
     void handle_settings_command(const char* json);
     void handle_relay_command(const char* json);
     void handle_system_command(const char* json);
+    void handle_auth_command(const char* json);
 
     static void wifi_event_handler(void* arg,
                                    esp_event_base_t event_base,
@@ -245,13 +265,18 @@ private:
     std::array<char, 80> topic_status_{};
     std::array<char, 80> topic_event_{};
     std::array<char, 80> topic_cards_{};
+    std::array<char, 80> topic_auth_res_{};
     std::array<char, 80> topic_cmd_barrier_{};
     std::array<char, 80> topic_cmd_slots_{};
     std::array<char, 80> topic_cmd_cards_{};
     std::array<char, 80> topic_cmd_settings_{};
     std::array<char, 80> topic_cmd_relay_{};
     std::array<char, 80> topic_cmd_system_{};
+    std::array<char, 80> topic_cmd_auth_{};
     std::array<char, 32> client_id_{};
+
+    std::array<char, 65> admin_user_hash_{};
+    std::array<char, 65> admin_pass_hash_{};
 
     ParkingStatus status_{};
     std::array<AuthorizedCard, MAX_CARDS> cards_{};

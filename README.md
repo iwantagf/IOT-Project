@@ -102,6 +102,14 @@ Hệ thống dùng giao thức **MQTT** gọn nhẹ (`espressif/mqtt` qua ESP-ID
 - **ESP32 (`MqttDashboard`):** Kết nối Wi-Fi STA cùng mạng LAN với máy tính → kết nối `mqtt://<IP_MAY_TINH>:1883`, keepalive `15s`, heartbeat mỗi `15s`, hỗ trợ LWT tự báo `offline` nếu mất nguồn/mạng và tự in địa chỉ truy cập Dashboard LAN ra Serial Monitor.
 - **Giao diện theo dõi (`components/mqtt_dashboard/web/index.html`):** Thiết kế High-Density Operational Dashboard (Dark / Paper mode, Command Palette `Ctrl+K`, biểu đồ telemetry, MQTT Live Stream Inspector). Mở bằng trình duyệt trên máy tính hoặc điện thoại cùng mạng LAN, tự kết nối `ws://<IP_MAY_TINH>:9001`.
 
+### Phân quyền & Xác thực Admin (SHA-256)
+- **Gửi lên server / Xem giám sát (Public / Read-Only):** ESP32 và mọi client đều có thể gửi dữ liệu trạng thái lên server (`status`, `event`, `online`, `cards`) và xem realtime trên Web Dashboard mà không cần đăng nhập.
+- **Gửi lệnh từ server xuống ESP32 (`cmd/*` — Chỉ dành cho Admin):**
+  - Mọi lệnh điều khiển (`cmd/barrier`, `cmd/slots`, `cmd/cards`, `cmd/settings`, `cmd/relay`, `cmd/system`) đều bắt buộc đính kèm cặp băm SHA-256 `auth_user` + `auth_pass` được ESP32 kiểm tra bằng so sánh hằng thời gian (*constant-time compare*). Lệnh không hợp lệ sẽ bị ESP32 từ chối và ghi log `CMD_UNAUTHORIZED`.
+  - **Tài khoản Admin mặc định:** `admin` / `admin` — **không lưu plaintext**, chỉ lưu dưới dạng **SHA-256** (`8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918`) trong firmware và trong NVS Flash (`parking_cfg`).
+  - Hỗ trợ đăng nhập (`VIEW ONLY` → `ADMIN: ON`) và **đổi tài khoản / mật khẩu Admin** trực tiếp trên Web Dashboard qua `<prefix>/cmd/auth` (lưu bền SHA-256 mới vào NVS).
+  - Kèm sẵn file ACL mẫu tại `components/mqtt_dashboard/broker/acl.conf` nếu muốn bật thêm lớp phân quyền trực tiếp trên Mosquitto Broker.
+
 ### Cơ chế đề phòng sập Server & Chạy Offline (Fail-Safe)
 1. **ESP32 chạy độc lập hoàn toàn khi server sập:** Barie, RFID, 2x IR, OLED và 2x Relay không bị block khi mất Wi-Fi/MQTT; dòng đầu OLED tự đổi sang `SMART PARKING - OFF` để nhận biết ngay tại cổng.
 2. **Lưu bền cấu hình & Whitelist vào NVS Flash (`parking_cfg`):** Toàn bộ `total_slots`, `occupied_slots`, `require_whitelist`, `gate_mode`, `close_delay_ms`, `no_pass_timeout_ms` và danh sách thẻ Whitelist (tối đa 32 thẻ) đều được lưu xuống NVS và tự khôi phục sau khi mất điện hoặc reboot.
@@ -153,12 +161,14 @@ Hệ thống dùng giao thức **MQTT** gọn nhẹ (`espressif/mqtt` qua ESP-ID
 | ESP32 → Web | `<prefix>/status` | Có | `{"barrier_open":false,"gate_state":"IDLE","gate_mode":"AUTO","ir_before":false,"ir_after":false,"relay1_on":false,"relay2_on":false,"total_slots":6,"occupied_slots":0,"free_slots":6,"require_whitelist":false,"close_delay_ms":1000,"no_pass_timeout_ms":8000,"broker_index":0,"offline_queue":0,"last_uid":"---","uptime_s":120}` |
 | ESP32 → Web | `<prefix>/event` | Không | `{"uptime_s":120,"event":"CAR_ENTERED","uid":"AA:BB:CC:DD","note":"Xe da vao bai - giam 1 cho trong"}` *(có thêm `"buffered":true` nếu xả bù sau khi server sập)* |
 | ESP32 → Web | `<prefix>/cards` | Có | `{"cards":[{"uid":"AA:BB:CC:DD","label":"Xe A"}]}` |
-| Web → ESP32 | `<prefix>/cmd/barrier` | Không | `"OPEN"` hoặc `"CLOSE"` |
-| Web → ESP32 | `<prefix>/cmd/slots` | Không | `{"delta":1}`, `{"occupied_slots":0}`, hoặc `{"total_slots":10}` (`1..200`) |
-| Web → ESP32 | `<prefix>/cmd/cards` | Không | `{"action":"add","uid":"AA:BB:CC:DD","label":"Xe A"}`, `{"action":"remove","uid":"AA:BB:CC:DD"}`, hoặc `{"action":"clear"}` |
-| Web → ESP32 | `<prefix>/cmd/settings` | Không | `{"require_whitelist":true}`, `{"gate_mode":"AUTO"\|"HOLD_OPEN"\|"LOCKED"}`, `{"close_delay_ms":1500,"no_pass_timeout_ms":10000}` |
-| Web → ESP32 | `<prefix>/cmd/relay` | Không | `{"channel":1,"state":"on"\|"off"\|"toggle"}`, `{"channel":2,"pulse_ms":500}`, hoặc `{"action":"test_alarm"}` |
-| Web → ESP32 | `<prefix>/cmd/system` | Không | `{"action":"sync"\|"reset_parked"\|"clear_cards"\|"reboot"}` |
+| ESP32 → Web | `<prefix>/auth_res` | Không | `{"req_id":"...","action":"verify"\|"change","ok":true,"error":""}` |
+| Web → ESP32 | `<prefix>/cmd/auth` | Không | `{"action":"verify","auth_user":"<sha256>","auth_pass":"<sha256>","req_id":"..."}` hoặc `{"action":"change",...,"new_user_hash":"<sha256>","new_pass_hash":"<sha256>"}` |
+| Web → ESP32 | `<prefix>/cmd/barrier` | Không | `{"cmd":"OPEN"\|"CLOSE","auth_user":"<sha256>","auth_pass":"<sha256>"}` *(yêu cầu Admin SHA-256)* |
+| Web → ESP32 | `<prefix>/cmd/slots` | Không | `{"delta":1}`, `{"occupied_slots":0}`, hoặc `{"total_slots":10}` (`1..200`) *(kèm `auth_user`/`auth_pass`)* |
+| Web → ESP32 | `<prefix>/cmd/cards` | Không | `{"action":"add"\|"remove"\|"clear",...}` *(kèm `auth_user`/`auth_pass`)* |
+| Web → ESP32 | `<prefix>/cmd/settings` | Không | `{"require_whitelist":true}`, `{"gate_mode":"AUTO"\|"HOLD_OPEN"\|"LOCKED"}`, `{"close_delay_ms":1500,"no_pass_timeout_ms":10000}` *(kèm `auth_user`/`auth_pass`)* |
+| Web → ESP32 | `<prefix>/cmd/relay` | Không | `{"channel":1,"state":"on"\|"off"\|"toggle"}`, `{"channel":2,"pulse_ms":500}`, hoặc `{"action":"test_alarm"}` *(kèm `auth_user`/`auth_pass`)* |
+| Web → ESP32 | `<prefix>/cmd/system` | Không | `{"action":"sync"\|"reset_parked"\|"clear_cards"\|"reboot"}` *(kèm `auth_user`/`auth_pass`)* |
 
 ### Tích hợp vào `src/main.cpp`
 1. Đã thêm `relay_ctrl` và `mqtt_dashboard` vào `REQUIRES` trong `src/CMakeLists.txt` *(lần đầu build `idf.py` tự tải gói `espressif/mqtt` theo `components/mqtt_dashboard/idf_component.yml`)*.

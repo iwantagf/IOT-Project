@@ -1136,6 +1136,11 @@ tbody tr:hover {
           <span id="espTxt">ESP32: OFFLINE</span>
         </div>
 
+        <button class="btn" style="margin-left:-1px" id="authHeaderBtn" onclick="openAuthModal()" title="Admin Authentication (SHA-256)">
+          <span id="authDot" class="dot warn"></span>
+          <span id="authBtnTxt">VIEW ONLY</span>
+        </button>
+
         <button class="btn" style="margin-left:-1px" onclick="toggleBrokerDrawer()" title="Configure LAN MQTT Broker">
           <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
           <span>BROKER</span>
@@ -1504,6 +1509,50 @@ tbody tr:hover {
   </div>
 </div>
 
+<!-- ADMIN AUTH MODAL (SHA-256) -->
+<div id="authOverlay" class="cmd-overlay" onclick="if(event.target===this)closeAuthModal()">
+  <div class="cmd-box" style="max-width:420px;padding:16px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+      <span class="kicker" id="authModalTitle">ADMIN AUTHENTICATION (SHA-256)</span>
+      <button class="btn btn-ghost" style="height:24px;padding:0 6px" onclick="closeAuthModal()">ESC</button>
+    </div>
+
+    <div id="authError" class="state-error hidden" style="margin-bottom:10px">
+      <span class="mono" id="authErrorMsg">▲ INVALID CREDENTIALS</span>
+    </div>
+
+    <!-- Login View -->
+    <form id="authLoginForm" onsubmit="submitAdminLogin(event)" style="display:flex;flex-direction:column;gap:8px">
+      <div class="mono" style="font-size:11px;color:var(--muted)">
+        PUBLIC VIEWERS CAN MONITOR TELEMETRY. ADMIN LOGIN IS REQUIRED TO SEND COMMANDS TO ESP32.
+      </div>
+      <input id="inAuthUser" class="input" type="text" placeholder="USERNAME (DEFAULT: admin)" autocomplete="username" required>
+      <input id="inAuthPass" class="input" type="password" placeholder="PASSWORD (DEFAULT: admin)" autocomplete="current-password" required>
+      <div class="btn-group" style="margin-top:4px">
+        <button id="btnAuthSubmit" type="submit" class="btn btn-primary" style="flex:1">VERIFY &amp; UNLOCK CONTROLS</button>
+        <button type="button" class="btn" onclick="closeAuthModal()">CANCEL</button>
+      </div>
+    </form>
+
+    <!-- Authenticated Account / Change Password View -->
+    <div id="authAccountPane" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+      <div class="mono" style="font-size:11px;color:var(--ok)">
+        ● ADMIN SESSION ACTIVE (SHA-256 HASHES VERIFIED BY ESP32)
+      </div>
+      <form id="authChangeForm" onsubmit="submitChangeAuth(event)" style="display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--border)">
+        <div class="kicker">CHANGE ADMIN CREDENTIALS (SAVED TO NVS)</div>
+        <input id="inCurPass" class="input" type="password" placeholder="CURRENT PASSWORD" autocomplete="current-password" required>
+        <input id="inNewUser" class="input" type="text" placeholder="NEW USERNAME" autocomplete="username" required>
+        <input id="inNewPass" class="input" type="password" placeholder="NEW PASSWORD" autocomplete="new-password" required>
+        <div class="btn-group">
+          <button id="btnChangeAuth" type="submit" class="btn btn-primary" style="flex:1">UPDATE SHA-256</button>
+          <button type="button" class="btn btn-err" onclick="logoutAdmin()">LOGOUT</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
 <!-- COMMAND PALETTE MODAL (Ctrl+K / Cmd+K) -->
 <div id="cmdOverlay" class="cmd-overlay" onclick="if(event.target===this)closeCmdPalette()">
   <div class="cmd-box">
@@ -1534,6 +1583,10 @@ let currentGateMode = 'AUTO';
 let activeBrokerIdx = 0;
 let reconnectFailures = 0;
 let lastStatusRxMs = 0;
+let adminAuthed = false;
+let adminUserHash = '';
+let adminPassHash = '';
+let pendingAuthReq = null;
 let cards = [];
 let logs = [];
 let streamFrames = [];
@@ -1546,6 +1599,8 @@ let receivedInitialCards = false;
 let cmdIndex = 0;
 
 const COMMANDS = [
+  { label: 'ADMIN LOGIN / ACCOUNT (SHA-256)', kbd: 'AUTH', run: () => openAuthModal() },
+  { label: 'ADMIN LOGOUT (READ-ONLY MODE)', kbd: 'AUTH', run: () => logoutAdmin() },
   { label: 'OPEN BARRIER', kbd: 'GATE', run: () => sendBarrier('OPEN') },
   { label: 'CLOSE BARRIER', kbd: 'GATE', run: () => sendBarrier('CLOSE') },
   { label: 'GATE MODE: AUTO', kbd: 'MODE', run: () => setGateMode('AUTO') },
@@ -1580,6 +1635,193 @@ function toast(msg) {
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/* Pure-JS SHA-256 (FIPS 180-4) so hashing works over plain HTTP LAN IPs without HTTPS */
+function sha256Hex(str) {
+  const bytes = new TextEncoder().encode(String(str));
+  const K = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ];
+  const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const bitLen = bytes.length * 8;
+  const padLen = ((bytes.length + 9 + 63) & ~63);
+  const buf = new Uint8Array(padLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(padLen - 4, bitLen >>> 0, false);
+
+  const W = new Uint32Array(64);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < padLen; off += 64) {
+    for (let i = 0; i < 16; i++) W[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3);
+      const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + K[i] + W[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+    H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+  }
+  return H.map(x => x.toString(16).padStart(8, '0')).join('');
+}
+
+function updateAuthUi() {
+  const dot = document.getElementById('authDot');
+  const txt = document.getElementById('authBtnTxt');
+  const loginForm = document.getElementById('authLoginForm');
+  const accPane = document.getElementById('authAccountPane');
+  if (dot) dot.className = 'dot ' + (adminAuthed ? 'ok' : 'warn');
+  if (txt) txt.textContent = adminAuthed ? 'ADMIN: ON' : 'VIEW ONLY';
+  if (loginForm) loginForm.classList.toggle('hidden', adminAuthed);
+  if (accPane) accPane.classList.toggle('hidden', !adminAuthed);
+}
+
+function showAuthError(msg) {
+  const el = document.getElementById('authError');
+  const m = document.getElementById('authErrorMsg');
+  if (m) m.textContent = '▲ ' + msg;
+  if (el) el.classList.toggle('hidden', !msg);
+}
+
+function openAuthModal() {
+  showAuthError('');
+  updateAuthUi();
+  document.getElementById('authOverlay').classList.add('open');
+  if (!adminAuthed) {
+    document.getElementById('inAuthUser').focus();
+  }
+}
+
+function closeAuthModal() {
+  document.getElementById('authOverlay').classList.remove('open');
+}
+
+function logoutAdmin() {
+  adminAuthed = false;
+  adminUserHash = '';
+  adminPassHash = '';
+  try {
+    sessionStorage.removeItem('sp_adm_u');
+    sessionStorage.removeItem('sp_adm_p');
+  } catch (e) {}
+  updateAuthUi();
+  closeAuthModal();
+  toast('LOGGED OUT // READ-ONLY MODE');
+}
+
+function sendAuthRequest(payload, onResult) {
+  if (!client || !client.connected) {
+    showAuthError('BROKER OFFLINE — CANNOT VERIFY WITH ESP32');
+    return;
+  }
+  const reqId = 'req_' + Date.now() + '_' + Math.random().toString(16).slice(2, 6);
+  payload.req_id = reqId;
+  if (pendingAuthReq && pendingAuthReq.timer) clearTimeout(pendingAuthReq.timer);
+  const timer = setTimeout(() => {
+    if (pendingAuthReq && pendingAuthReq.reqId === reqId) {
+      pendingAuthReq = null;
+      showAuthError('ESP32 AUTH TIMEOUT — CHECK ESP32 CONNECTION');
+      onResult(false, 'TIMEOUT');
+    }
+  }, 4500);
+  pendingAuthReq = { reqId, timer, onResult };
+  const fullTopic = `${topicPrefix}/cmd/auth`;
+  client.publish(fullTopic, JSON.stringify(payload), { qos: 1 });
+  pushStream('TX', fullTopic, JSON.stringify({ action: payload.action, req_id: reqId, auth: 'SHA-256' }));
+}
+
+function submitAdminLogin(ev) {
+  ev.preventDefault();
+  showAuthError('');
+  const u = document.getElementById('inAuthUser').value.trim();
+  const p = document.getElementById('inAuthPass').value;
+  if (!u || !p) {
+    showAuthError('USERNAME AND PASSWORD REQUIRED');
+    return;
+  }
+  const uHash = sha256Hex(u);
+  const pHash = sha256Hex(p);
+  const btn = document.getElementById('btnAuthSubmit');
+  btn.disabled = true;
+  sendAuthRequest({ action: 'verify', auth_user: uHash, auth_pass: pHash }, (ok, err) => {
+    btn.disabled = false;
+    if (ok) {
+      adminAuthed = true;
+      adminUserHash = uHash;
+      adminPassHash = pHash;
+      try {
+        sessionStorage.setItem('sp_adm_u', uHash);
+        sessionStorage.setItem('sp_adm_p', pHash);
+      } catch (e) {}
+      document.getElementById('inAuthPass').value = '';
+      updateAuthUi();
+      closeAuthModal();
+      toast('ADMIN UNLOCKED // SHA-256 VERIFIED');
+    } else {
+      showAuthError(err || 'INVALID CREDENTIALS');
+    }
+  });
+}
+
+function submitChangeAuth(ev) {
+  ev.preventDefault();
+  showAuthError('');
+  const curP = document.getElementById('inCurPass').value;
+  const newU = document.getElementById('inNewUser').value.trim();
+  const newP = document.getElementById('inNewPass').value;
+  if (!curP || !newU || !newP) {
+    showAuthError('ALL FIELDS REQUIRED');
+    return;
+  }
+  const curPHash = sha256Hex(curP);
+  const newUHash = sha256Hex(newU);
+  const newPHash = sha256Hex(newP);
+  const btn = document.getElementById('btnChangeAuth');
+  btn.disabled = true;
+  sendAuthRequest({
+    action: 'change',
+    auth_user: adminUserHash,
+    auth_pass: curPHash,
+    new_user_hash: newUHash,
+    new_pass_hash: newPHash,
+  }, (ok, err) => {
+    btn.disabled = false;
+    if (ok) {
+      adminUserHash = newUHash;
+      adminPassHash = newPHash;
+      try {
+        sessionStorage.setItem('sp_adm_u', newUHash);
+        sessionStorage.setItem('sp_adm_p', newPHash);
+      } catch (e) {}
+      document.getElementById('inCurPass').value = '';
+      document.getElementById('inNewPass').value = '';
+      closeAuthModal();
+      toast('ADMIN CREDENTIALS UPDATED (NVS SHA-256)');
+    } else {
+      showAuthError(err || 'FAILED TO UPDATE CREDENTIALS');
+    }
+  });
 }
 
 function fmtUptime(s) {
@@ -1794,6 +2036,7 @@ function connectMqtt(targetIdx) {
       `${topicPrefix}/status`,
       `${topicPrefix}/event`,
       `${topicPrefix}/cards`,
+      `${topicPrefix}/auth_res`,
     ]);
     pushStream('SYS', `${topicPrefix}/#`, JSON.stringify({ subscribed: true, broker: brokerUrl, mode: activeBrokerIdx === 1 ? 'BACKUP' : 'PRIMARY' }));
     toast('MQTT CONNECTED // ' + brokerUrl);
@@ -1852,6 +2095,13 @@ function connectMqtt(targetIdx) {
         cards = Array.isArray(data.cards) ? data.cards : [];
         renderCards();
         saveOfflineCache();
+      } else if (topic === `${topicPrefix}/auth_res`) {
+        if (pendingAuthReq && (!data.req_id || data.req_id === pendingAuthReq.reqId)) {
+          const cb = pendingAuthReq.onResult;
+          clearTimeout(pendingAuthReq.timer);
+          pendingAuthReq = null;
+          cb(Boolean(data.ok), data.error || '');
+        }
       }
     } catch (e) {
       pushStream('ERR', topic, 'JSON_PARSE_ERROR: ' + text);
@@ -1880,10 +2130,20 @@ function publishCmd(subtopic, payload) {
     toast('ERROR // BROKER OFFLINE');
     return false;
   }
+  if (!adminAuthed || !adminUserHash || !adminPassHash) {
+    toast('AUTH REQUIRED // LOGIN AS ADMIN');
+    openAuthModal();
+    return false;
+  }
   const fullTopic = `${topicPrefix}/${subtopic}`;
-  const msg = typeof payload === 'string' ? payload : JSON.stringify(payload);
-  client.publish(fullTopic, msg, { qos: 1 });
-  pushStream('TX', fullTopic, msg);
+  const body = (typeof payload === 'string')
+    ? { cmd: payload, auth_user: adminUserHash, auth_pass: adminPassHash }
+    : Object.assign({}, payload, { auth_user: adminUserHash, auth_pass: adminPassHash });
+  client.publish(fullTopic, JSON.stringify(body), { qos: 1 });
+
+  // Mask hashes in visual Live Stream log
+  const safeLog = Object.assign({}, body, { auth_user: 'sha256:***', auth_pass: 'sha256:***' });
+  pushStream('TX', fullTopic, JSON.stringify(safeLog));
   return true;
 }
 
@@ -2385,6 +2645,7 @@ document.addEventListener('keydown', e => {
 
   if (e.key === 'Escape') {
     toggleBrokerDrawer(false);
+    closeAuthModal();
   } else if (e.key === '[' && document.activeElement.tagName !== 'INPUT') {
     toggleSidebar();
   }
@@ -2402,6 +2663,17 @@ document.addEventListener('keydown', e => {
   document.getElementById('inBackupBroker').value = localStorage.getItem('sp_lan_backup_broker') || '';
   document.getElementById('inPrefix').value = localStorage.getItem('sp_lan_prefix') || DEFAULT_PREFIX;
   document.getElementById('inUser').value = localStorage.getItem('sp_lan_user') || '';
+
+  try {
+    const su = sessionStorage.getItem('sp_adm_u') || '';
+    const sp = sessionStorage.getItem('sp_adm_p') || '';
+    if (su.length === 64 && sp.length === 64) {
+      adminUserHash = su;
+      adminPassHash = sp;
+      adminAuthed = true;
+    }
+  } catch (e) {}
+  updateAuthUi();
 
   restoreOfflineCache();
   connectMqtt(0);

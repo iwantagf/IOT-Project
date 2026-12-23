@@ -112,3 +112,37 @@ TEST_CASE("MqttDashboard gate mode, dynamic timers, and offline event buffer", "
     TEST_ASSERT_EQUAL_UINT8(MqttDashboard::MAX_OFFLINE_EVENTS,
                             dash.get_status().offline_queue_count);
 }
+
+TEST_CASE("MqttDashboard SHA-256 default admin auth and credential update", "[mqtt_dashboard][unit]") {
+    char hash[65]{};
+    MqttDashboard::sha256_hex("admin", hash);
+    TEST_ASSERT_EQUAL_STRING("8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918", hash);
+    TEST_ASSERT_TRUE(MqttDashboard::is_valid_sha256_hex(hash));
+    TEST_ASSERT_FALSE(MqttDashboard::is_valid_sha256_hex("short"));
+    TEST_ASSERT_FALSE(MqttDashboard::is_valid_sha256_hex(
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+
+    MqttDashboardConfig cfg{};
+    cfg.manage_wifi = false;
+    cfg.enable_nvs_persistence = false;
+
+    MqttDashboard dash(cfg);
+
+    // Default admin / admin (stored as SHA-256)
+    TEST_ASSERT_TRUE(dash.verify_admin_credentials("admin", "admin"));
+    TEST_ASSERT_TRUE(dash.verify_admin_hashes(hash, hash));
+    TEST_ASSERT_FALSE(dash.verify_admin_credentials("admin", "wrong"));
+    TEST_ASSERT_FALSE(dash.verify_admin_credentials("guest", "admin"));
+
+    // Updating admin SHA-256 hashes
+    char new_u[65]{};
+    char new_p[65]{};
+    MqttDashboard::sha256_hex("root", new_u);
+    MqttDashboard::sha256_hex("secret123", new_p);
+
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, dash.update_admin_hashes("bad", new_p));
+    TEST_ASSERT_EQUAL(ESP_OK, dash.update_admin_hashes(new_u, new_p));
+
+    TEST_ASSERT_FALSE(dash.verify_admin_credentials("admin", "admin"));
+    TEST_ASSERT_TRUE(dash.verify_admin_credentials("root", "secret123"));
+}

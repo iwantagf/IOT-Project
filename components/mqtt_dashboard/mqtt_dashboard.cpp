@@ -17,10 +17,119 @@ namespace {
 
 constexpr const char* TAG = "MQTT_DASH";
 constexpr const char* NVS_NAMESPACE = "parking_cfg";
+constexpr const char* DEFAULT_ADMIN_SHA256 =
+    "8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918";
 constexpr int64_t HEARTBEAT_INTERVAL_MS = 15000;
 constexpr int64_t WIFI_RETRY_INTERVAL_MS = 10000;
 constexpr int64_t BROKER_FAILOVER_COOLDOWN_MS = 15000;
 constexpr uint8_t FAILOVER_DISCONNECT_THRESHOLD = 3;
+
+inline uint32_t rotr32(uint32_t x, uint32_t n) {
+    return (x >> n) | (x << (32U - n));
+}
+
+void compute_sha256_bytes(const uint8_t* data, size_t len, uint8_t out_hash[32]) {
+    static constexpr uint32_t K[64] = {
+        0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
+        0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+        0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
+        0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+        0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
+        0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+        0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
+        0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+        0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
+        0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+        0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U,
+        0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+        0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U,
+        0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+        0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
+        0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
+    };
+
+    uint32_t h[8] = {
+        0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
+        0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
+    };
+
+    auto process_block = [&h](const uint8_t block[64]) {
+        uint32_t w[64]{};
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<uint32_t>(block[i * 4]) << 24) |
+                   (static_cast<uint32_t>(block[i * 4 + 1]) << 16) |
+                   (static_cast<uint32_t>(block[i * 4 + 2]) << 8) |
+                   static_cast<uint32_t>(block[i * 4 + 3]);
+        }
+        for (int i = 16; i < 64; ++i) {
+            const uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+        uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+
+        for (int i = 0; i < 64; ++i) {
+            const uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+            const uint32_t ch = (e & f) ^ ((~e) & g);
+            const uint32_t temp1 = hh + S1 + ch + K[i] + w[i];
+            const uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+            const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const uint32_t temp2 = S0 + maj;
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d + temp1;
+            d = c;
+            c = b;
+            b = a;
+            a = temp1 + temp2;
+        }
+
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    };
+
+    size_t offset = 0;
+    while (len - offset >= 64) {
+        process_block(data + offset);
+        offset += 64;
+    }
+
+    uint8_t tail[128]{};
+    const size_t rem = len - offset;
+    if (rem > 0 && data != nullptr) {
+        std::memcpy(tail, data + offset, rem);
+    }
+    tail[rem] = 0x80U;
+
+    const size_t total_tail = (rem < 56) ? 64 : 128;
+    const uint64_t bit_len = static_cast<uint64_t>(len) * 8ULL;
+    for (int i = 0; i < 8; ++i) {
+        tail[total_tail - 1 - i] = static_cast<uint8_t>((bit_len >> (i * 8)) & 0xFFU);
+    }
+
+    process_block(tail);
+    if (total_tail == 128) {
+        process_block(tail + 64);
+    }
+
+    for (int i = 0; i < 8; ++i) {
+        out_hash[i * 4] = static_cast<uint8_t>((h[i] >> 24) & 0xFFU);
+        out_hash[i * 4 + 1] = static_cast<uint8_t>((h[i] >> 16) & 0xFFU);
+        out_hash[i * 4 + 2] = static_cast<uint8_t>((h[i] >> 8) & 0xFFU);
+        out_hash[i * 4 + 3] = static_cast<uint8_t>(h[i] & 0xFFU);
+    }
+}
+
+void copy_lower_hex(char dst[65], const char* src) {
+    for (size_t i = 0; i < 64; ++i) {
+        dst[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(src[i])));
+    }
+    dst[64] = '\0';
+}
 
 void copy_str(char* dst, size_t dst_size, const char* src) {
     if (dst == nullptr || dst_size == 0) {
@@ -65,6 +174,7 @@ MqttDashboard::MqttDashboard(const MqttDashboardConfig& cfg) : cfg_(cfg) {
     status_.total_slots = (cfg_.total_slots == 0) ? 1 : cfg_.total_slots;
     status_.occupied_slots = 0;
     status_.require_whitelist = cfg_.require_whitelist;
+    status_.auth_required = cfg_.require_cmd_auth;
     status_.gate_mode = cfg_.gate_mode;
     status_.close_delay_ms = clamp_u32(cfg_.close_delay_ms, MIN_CLOSE_DELAY_MS, MAX_CLOSE_DELAY_MS);
     status_.no_pass_timeout_ms =
@@ -73,6 +183,17 @@ MqttDashboard::MqttDashboard(const MqttDashboardConfig& cfg) : cfg_(cfg) {
     status_.offline_queue_count = 0;
     copy_str(status_.gate_state.data(), status_.gate_state.size(), "IDLE");
     copy_str(status_.last_uid.data(), status_.last_uid.size(), "---");
+
+    if (is_valid_sha256_hex(cfg_.admin_user_sha256)) {
+        copy_lower_hex(admin_user_hash_.data(), cfg_.admin_user_sha256);
+    } else {
+        copy_lower_hex(admin_user_hash_.data(), DEFAULT_ADMIN_SHA256);
+    }
+    if (is_valid_sha256_hex(cfg_.admin_pass_sha256)) {
+        copy_lower_hex(admin_pass_hash_.data(), cfg_.admin_pass_sha256);
+    } else {
+        copy_lower_hex(admin_pass_hash_.data(), DEFAULT_ADMIN_SHA256);
+    }
 
     const char* prefix = (cfg_.topic_prefix != nullptr && cfg_.topic_prefix[0] != '\0')
                              ? cfg_.topic_prefix
@@ -83,12 +204,14 @@ MqttDashboard::MqttDashboard(const MqttDashboardConfig& cfg) : cfg_(cfg) {
     build_topic(topic_prefix_.data(), "status", topic_status_.data(), topic_status_.size());
     build_topic(topic_prefix_.data(), "event", topic_event_.data(), topic_event_.size());
     build_topic(topic_prefix_.data(), "cards", topic_cards_.data(), topic_cards_.size());
+    build_topic(topic_prefix_.data(), "auth_res", topic_auth_res_.data(), topic_auth_res_.size());
     build_topic(topic_prefix_.data(), "cmd/barrier", topic_cmd_barrier_.data(), topic_cmd_barrier_.size());
     build_topic(topic_prefix_.data(), "cmd/slots", topic_cmd_slots_.data(), topic_cmd_slots_.size());
     build_topic(topic_prefix_.data(), "cmd/cards", topic_cmd_cards_.data(), topic_cmd_cards_.size());
     build_topic(topic_prefix_.data(), "cmd/settings", topic_cmd_settings_.data(), topic_cmd_settings_.size());
     build_topic(topic_prefix_.data(), "cmd/relay", topic_cmd_relay_.data(), topic_cmd_relay_.size());
     build_topic(topic_prefix_.data(), "cmd/system", topic_cmd_system_.data(), topic_cmd_system_.size());
+    build_topic(topic_prefix_.data(), "cmd/auth", topic_cmd_auth_.data(), topic_cmd_auth_.size());
 }
 
 MqttDashboard::~MqttDashboard() {
@@ -106,6 +229,100 @@ void MqttDashboard::unlock() const {
     if (mutex_ != nullptr) {
         xSemaphoreGive(mutex_);
     }
+}
+
+void MqttDashboard::sha256_hex(const char* input, char out_hex[65]) {
+    if (out_hex == nullptr) {
+        return;
+    }
+    const char* str = (input != nullptr) ? input : "";
+    uint8_t digest[32]{};
+    compute_sha256_bytes(reinterpret_cast<const uint8_t*>(str), std::strlen(str), digest);
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        out_hex[i * 2] = kHex[(digest[i] >> 4) & 0x0F];
+        out_hex[i * 2 + 1] = kHex[digest[i] & 0x0F];
+    }
+    out_hex[64] = '\0';
+}
+
+bool MqttDashboard::is_valid_sha256_hex(const char* hex) {
+    if (hex == nullptr) {
+        return false;
+    }
+    size_t len = 0;
+    while (hex[len] != '\0') {
+        if (hex_nibble(hex[len]) < 0) {
+            return false;
+        }
+        ++len;
+        if (len > 64) {
+            return false;
+        }
+    }
+    return len == 64;
+}
+
+bool MqttDashboard::constant_time_equals(const char* a, const char* b) {
+    if (a == nullptr || b == nullptr) {
+        return false;
+    }
+    const size_t la = std::strlen(a);
+    const size_t lb = std::strlen(b);
+    if (la != lb) {
+        return false;
+    }
+    unsigned char diff = 0;
+    for (size_t i = 0; i < la; ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+bool MqttDashboard::verify_admin_hashes(const char* user_sha256, const char* pass_sha256) const {
+    if (!is_valid_sha256_hex(user_sha256) || !is_valid_sha256_hex(pass_sha256)) {
+        return false;
+    }
+    char norm_u[65]{};
+    char norm_p[65]{};
+    copy_lower_hex(norm_u, user_sha256);
+    copy_lower_hex(norm_p, pass_sha256);
+
+    if (!lock()) {
+        return false;
+    }
+    const bool ok = constant_time_equals(norm_u, admin_user_hash_.data()) &&
+                    constant_time_equals(norm_p, admin_pass_hash_.data());
+    unlock();
+    return ok;
+}
+
+bool MqttDashboard::verify_admin_credentials(const char* username, const char* password) const {
+    if (username == nullptr || password == nullptr) {
+        return false;
+    }
+    char u_hex[65]{};
+    char p_hex[65]{};
+    sha256_hex(username, u_hex);
+    sha256_hex(password, p_hex);
+    return verify_admin_hashes(u_hex, p_hex);
+}
+
+esp_err_t MqttDashboard::update_admin_hashes(const char* new_user_sha256,
+                                             const char* new_pass_sha256) {
+    if (!is_valid_sha256_hex(new_user_sha256) || !is_valid_sha256_hex(new_pass_sha256)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!lock()) {
+        return ESP_ERR_TIMEOUT;
+    }
+    copy_lower_hex(admin_user_hash_.data(), new_user_sha256);
+    copy_lower_hex(admin_pass_hash_.data(), new_pass_sha256);
+    unlock();
+
+    save_auth_to_nvs();
+    return ESP_OK;
 }
 
 const char* MqttDashboard::gate_mode_to_str(GateOperatingMode mode) {
@@ -281,6 +498,18 @@ void MqttDashboard::init_nvs_and_load() {
         (nvs_get_blob(handle, "cards", loaded_cards.data(), &blob_len) == ESP_OK &&
          blob_len == sizeof(loaded_cards));
 
+    char loaded_u_hash[65]{};
+    size_t u_len = sizeof(loaded_u_hash);
+    const bool has_u_hash =
+        (nvs_get_str(handle, "adm_u_h", loaded_u_hash, &u_len) == ESP_OK &&
+         is_valid_sha256_hex(loaded_u_hash));
+
+    char loaded_p_hash[65]{};
+    size_t p_len = sizeof(loaded_p_hash);
+    const bool has_p_hash =
+        (nvs_get_str(handle, "adm_p_h", loaded_p_hash, &p_len) == ESP_OK &&
+         is_valid_sha256_hex(loaded_p_hash));
+
     nvs_close(handle);
 
     if (lock()) {
@@ -305,6 +534,12 @@ void MqttDashboard::init_nvs_and_load() {
         }
         if (has_cards) {
             cards_ = loaded_cards;
+        }
+        if (has_u_hash) {
+            copy_lower_hex(admin_user_hash_.data(), loaded_u_hash);
+        }
+        if (has_p_hash) {
+            copy_lower_hex(admin_pass_hash_.data(), loaded_p_hash);
         }
         unlock();
     }
@@ -359,6 +594,86 @@ void MqttDashboard::save_cards_to_nvs() {
     nvs_set_blob(handle, "cards", snapshot.data(), sizeof(snapshot));
     nvs_commit(handle);
     nvs_close(handle);
+}
+
+void MqttDashboard::save_auth_to_nvs() {
+    if (!nvs_ready_) {
+        return;
+    }
+
+    char u_hash[65]{};
+    char p_hash[65]{};
+    if (!lock()) {
+        return;
+    }
+    std::memcpy(u_hash, admin_user_hash_.data(), sizeof(u_hash));
+    std::memcpy(p_hash, admin_pass_hash_.data(), sizeof(p_hash));
+    unlock();
+
+    nvs_handle_t handle = 0;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+
+    nvs_set_str(handle, "adm_u_h", u_hash);
+    nvs_set_str(handle, "adm_p_h", p_hash);
+    nvs_commit(handle);
+    nvs_close(handle);
+}
+
+bool MqttDashboard::verify_command_auth(const char* json) const {
+    if (!cfg_.require_cmd_auth) {
+        return true;
+    }
+    if (json == nullptr || json[0] == '\0') {
+        return false;
+    }
+
+    // Ưu tiên so sánh trực tiếp cặp SHA-256 hex (auth_user / auth_pass) từ Dashboard
+    char auth_u[80]{};
+    char auth_p[80]{};
+    if (extract_json_string(json, "auth_user", auth_u, sizeof(auth_u)) &&
+        extract_json_string(json, "auth_pass", auth_p, sizeof(auth_p))) {
+        return verify_admin_hashes(auth_u, auth_p);
+    }
+
+    // Hỗ trợ fallback cho CLI mosquitto_pub truyền username/password (băm SHA-256 trước khi đối chiếu)
+    char plain_u[64]{};
+    char plain_p[64]{};
+    if (extract_json_string(json, "username", plain_u, sizeof(plain_u)) &&
+        extract_json_string(json, "password", plain_p, sizeof(plain_p))) {
+        return verify_admin_credentials(plain_u, plain_p);
+    }
+
+    return false;
+}
+
+void MqttDashboard::publish_auth_result(const char* req_id,
+                                        const char* action,
+                                        bool ok,
+                                        const char* error) {
+    if (!is_mqtt_connected() || mqtt_client_ == nullptr) {
+        return;
+    }
+
+    char req_esc[48]{};
+    char act_esc[32]{};
+    char err_esc[64]{};
+    escape_json_string((req_id != nullptr) ? req_id : "", req_esc, sizeof(req_esc));
+    escape_json_string((action != nullptr) ? action : "verify", act_esc, sizeof(act_esc));
+    escape_json_string((error != nullptr) ? error : "", err_esc, sizeof(err_esc));
+
+    char payload[220]{};
+    const int len = std::snprintf(
+        payload,
+        sizeof(payload),
+        "{\"req_id\":\"%s\",\"action\":\"%s\",\"ok\":%s,\"error\":\"%s\"}",
+        req_esc,
+        act_esc,
+        ok ? "true" : "false",
+        err_esc);
+
+    esp_mqtt_client_publish(mqtt_client_, topic_auth_res_.data(), payload, len, 1, 0);
 }
 
 bool MqttDashboard::has_backup_broker() const {
@@ -946,6 +1261,7 @@ void MqttDashboard::handle_mqtt_connected() {
     esp_mqtt_client_subscribe(mqtt_client_, topic_cmd_settings_.data(), 1);
     esp_mqtt_client_subscribe(mqtt_client_, topic_cmd_relay_.data(), 1);
     esp_mqtt_client_subscribe(mqtt_client_, topic_cmd_system_.data(), 1);
+    esp_mqtt_client_subscribe(mqtt_client_, topic_cmd_auth_.data(), 1);
 
     esp_mqtt_client_publish(mqtt_client_, topic_online_.data(), "online", 6, 1, 1);
 
@@ -976,7 +1292,7 @@ void MqttDashboard::handle_mqtt_message(const char* topic,
                                         size_t topic_len,
                                         const char* data,
                                         size_t data_len) {
-    char payload[256]{};
+    char payload[640]{};
     const size_t copy_len = (data_len < sizeof(payload) - 1) ? data_len : (sizeof(payload) - 1);
     if (data != nullptr && copy_len > 0) {
         std::memcpy(payload, data, copy_len);
@@ -987,9 +1303,35 @@ void MqttDashboard::handle_mqtt_message(const char* topic,
         return std::strlen(expected) == topic_len && std::memcmp(topic, expected, topic_len) == 0;
     };
 
+    if (topic_matches(topic_cmd_auth_.data())) {
+        handle_auth_command(payload);
+        return;
+    }
+
+    // Chặn mọi lệnh gửi từ Server -> ESP32 nếu không có xác thực Admin SHA-256 hợp lệ
+    if (!verify_command_auth(payload)) {
+        ESP_LOGW(TAG, "UNAUTHORIZED MQTT command rejected on topic: %.*s",
+                 static_cast<int>(topic_len), topic);
+        char note[96]{};
+        std::snprintf(note,
+                      sizeof(note),
+                      "Tu choi lenh khong hop le (%.*s)",
+                      static_cast<int>(topic_len > 48 ? 48 : topic_len),
+                      topic);
+        publish_event("CMD_UNAUTHORIZED", "---", note);
+        return;
+    }
+
     if (topic_matches(topic_cmd_barrier_.data())) {
-        if (iequals(payload, "OPEN") || std::strstr(payload, "\"open\"") != nullptr ||
-            std::strstr(payload, "\"OPEN\"") != nullptr) {
+        char cmd_val[16]{};
+        if (extract_json_string(payload, "cmd", cmd_val, sizeof(cmd_val))) {
+            if (iequals(cmd_val, "OPEN")) {
+                handle_barrier_command(true);
+            } else if (iequals(cmd_val, "CLOSE")) {
+                handle_barrier_command(false);
+            }
+        } else if (iequals(payload, "OPEN") || std::strstr(payload, "\"open\"") != nullptr ||
+                   std::strstr(payload, "\"OPEN\"") != nullptr) {
             handle_barrier_command(true);
         } else if (iequals(payload, "CLOSE") || std::strstr(payload, "\"close\"") != nullptr ||
                    std::strstr(payload, "\"CLOSE\"") != nullptr) {
@@ -1006,6 +1348,39 @@ void MqttDashboard::handle_mqtt_message(const char* topic,
     } else if (topic_matches(topic_cmd_system_.data())) {
         handle_system_command(payload);
     }
+}
+
+void MqttDashboard::handle_auth_command(const char* json) {
+    char action[16]{};
+    char req_id[40]{};
+    extract_json_string(json, "action", action, sizeof(action));
+    extract_json_string(json, "req_id", req_id, sizeof(req_id));
+
+    const bool authed = verify_command_auth(json);
+    if (!authed) {
+        ESP_LOGW(TAG, "Admin auth FAILED (action=%s)", action[0] ? action : "verify");
+        publish_auth_result(req_id, action[0] ? action : "verify", false, "INVALID_CREDENTIALS");
+        publish_event("AUTH_FAILED", "---", "Sai tai khoan hoac mat khau Admin");
+        return;
+    }
+
+    if (iequals(action, "change")) {
+        char new_u[80]{};
+        char new_p[80]{};
+        if (!extract_json_string(json, "new_user_hash", new_u, sizeof(new_u)) ||
+            !extract_json_string(json, "new_pass_hash", new_p, sizeof(new_p)) ||
+            update_admin_hashes(new_u, new_p) != ESP_OK) {
+            publish_auth_result(req_id, "change", false, "INVALID_HASH_FORMAT");
+            return;
+        }
+        ESP_LOGI(TAG, "Admin credentials updated (SHA-256 persisted to NVS)");
+        publish_auth_result(req_id, "change", true);
+        publish_event("AUTH_UPDATED", "---", "Cap nhat tai khoan/mat khau Admin (SHA-256)");
+        return;
+    }
+
+    publish_auth_result(req_id, "verify", true);
+    publish_event("AUTH_LOGIN", "---", "Admin dang nhap thanh cong");
 }
 
 void MqttDashboard::handle_barrier_command(bool open) {
@@ -1403,7 +1778,7 @@ esp_err_t MqttDashboard::publish_status() {
         "{\"barrier_open\":%s,\"gate_state\":\"%s\",\"gate_mode\":\"%s\","
         "\"ir_before\":%s,\"ir_after\":%s,\"relay1_on\":%s,\"relay2_on\":%s,"
         "\"total_slots\":%u,\"occupied_slots\":%u,\"free_slots\":%u,"
-        "\"require_whitelist\":%s,\"close_delay_ms\":%u,\"no_pass_timeout_ms\":%u,"
+        "\"require_whitelist\":%s,\"auth_required\":%s,\"close_delay_ms\":%u,\"no_pass_timeout_ms\":%u,"
         "\"broker_index\":%u,\"offline_queue\":%u,\"last_uid\":\"%s\",\"uptime_s\":%lld}",
         st.barrier_open ? "true" : "false",
         gate_esc,
@@ -1416,6 +1791,7 @@ esp_err_t MqttDashboard::publish_status() {
         static_cast<unsigned>(st.occupied_slots),
         static_cast<unsigned>(free_slots),
         st.require_whitelist ? "true" : "false",
+        st.auth_required ? "true" : "false",
         static_cast<unsigned>(st.close_delay_ms),
         static_cast<unsigned>(st.no_pass_timeout_ms),
         static_cast<unsigned>(st.active_broker_index),
