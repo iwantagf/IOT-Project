@@ -26,7 +26,7 @@ constexpr const char* WIFI_PASS = "66668888@";
 constexpr const char* MQTT_BROKER_URI = "mqtt://192.168.1.134:1883";  // Đổi thành IP LAN máy chạy Mosquitto
 constexpr uint16_t DASHBOARD_WEB_PORT = 8000;
 constexpr const char* MQTT_TOPIC_PREFIX = "smart_parking/gate1";
-constexpr uint8_t TOTAL_PARKING_SLOTS = 4;
+constexpr uint8_t TOTAL_PARKING_SLOTS = 6;
 
 constexpr uint32_t IR_DEBOUNCE_MS = 50;
 constexpr int64_t CLOSE_DELAY_MS = 1000;      // Đợi 1s sau khi xe qua hẳn mới đóng
