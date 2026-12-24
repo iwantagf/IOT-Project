@@ -330,8 +330,6 @@ extern "C" void app_main(void) {
     GateState state = GateState::IDLE;
     GateAction action = GateAction::NONE;
     ParkedTracker parked{};
-    bool exit_wait_before_only = false;
-    bool opened_with_before = false;
     bool prev_before_car = ir_before.is_detected();
     bool prev_after_car = ir_after.is_detected();
 
@@ -471,8 +469,6 @@ extern "C" void app_main(void) {
                     open_start_ms = now_ms;
                     state = GateState::WAIT_CAR_PASS;
                     action = GateAction::MANUAL;
-                    exit_wait_before_only = false;
-                    opened_with_before = before_car;
                     dashboard.set_barrier_state(true, "WAIT_CAR_PASS");
                 } else {
                     ESP_LOGE(TAG, "Failed to open barrier (remote)");
@@ -716,8 +712,6 @@ extern "C" void app_main(void) {
                                 open_start_ms = now_ms;
                                 state = GateState::WAIT_CAR_PASS;
                                 action = is_exit ? GateAction::EXIT : GateAction::ENTRY;
-                                exit_wait_before_only = is_exit && after_car && !before_car;
-                                opened_with_before = before_car;
                                 dashboard.set_barrier_state(true, "WAIT_CAR_PASS");
                                 dashboard.publish_event(
                                     is_exit ? "CARD_EXIT_OPEN" : "CARD_ENTRY_OPEN",
@@ -742,16 +736,15 @@ extern "C" void app_main(void) {
             }
 
             case GateState::WAIT_CAR_PASS: {
-                bool car_entered_gate = false;
-                if (action == GateAction::EXIT) {
-                    // Nếu xe đến từ trong bãi (IR_AFTER) -> chờ đi qua IR_BEFORE;
-                    // ngược lại hỗ trợ cả 2 chiều cảm biến khi test 1 đầu đọc.
-                    car_entered_gate = exit_wait_before_only
-                                           ? before_car
-                                           : (after_car || (!opened_with_before && before_car));
-                } else {
-                    car_entered_gate = after_car;
-                }
+                // Đi ra (EXIT): bắt buộc IR 1 (before_car) nhận mới tính là xe đang ra;
+                //               IR 2 nhận mà IR 1 không nhận sẽ không chuyển CAR EXITING.
+                // Đi vào (ENTRY): chờ IR 2 (after_car) nhận; nếu IR 2 chưa nhận thì không timeout.
+                const bool car_entered_gate = (action == GateAction::EXIT) ? before_car : after_car;
+                const bool timed_out =
+                    (now_ms - open_start_ms) >= static_cast<int64_t>(cur_status.no_pass_timeout_ms);
+                const bool should_timeout =
+                    (action == GateAction::EXIT && !before_car && timed_out) ||
+                    (action == GateAction::MANUAL && !any_car && timed_out);
 
                 if (car_entered_gate) {
                     ESP_LOGI(TAG, "Car passing gate (%s)",
@@ -762,9 +755,9 @@ extern "C" void app_main(void) {
                                      mqtt_online);
                     state = GateState::CAR_PASSING;
                     dashboard.set_barrier_state(true, "CAR_PASSING");
-                } else if (!any_car &&
-                           (now_ms - open_start_ms >= static_cast<int64_t>(cur_status.no_pass_timeout_ms))) {
-                    ESP_LOGI(TAG, "No car passed (timeout) -> CLOSE BARRIER");
+                } else if (should_timeout) {
+                    ESP_LOGI(TAG, "No car passed (timeout, %s) -> CLOSE BARRIER",
+                             action == GateAction::EXIT ? "EXIT" : "MANUAL");
                     close_and_reset(barrier,
                                     relay,
                                     alert_relay,
