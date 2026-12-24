@@ -736,14 +736,14 @@ extern "C" void app_main(void) {
             }
 
             case GateState::WAIT_CAR_PASS: {
-                // Đi ra (EXIT): bắt buộc IR 1 (before_car) nhận mới tính là xe đang ra;
-                //               IR 2 nhận mà IR 1 không nhận sẽ không chuyển CAR EXITING.
-                // Đi vào (ENTRY): chờ IR 2 (after_car) nhận; nếu IR 2 chưa nhận thì không timeout.
+                // Đi vào (ENTRY): bắt buộc IR 2 (after_car) nhận mới chuyển CAR PASSING.
+                // Đi ra  (EXIT):  bắt buộc IR 1 (before_car) nhận mới chuyển CAR EXITING.
+                // Nếu quá no_pass_timeout_ms mà cảm biến đích chưa nhận (kể cả khi cảm biến đầu đang detected) -> TIMEOUT.
                 const bool car_entered_gate = (action == GateAction::EXIT) ? before_car : after_car;
                 const bool timed_out =
                     (now_ms - open_start_ms) >= static_cast<int64_t>(cur_status.no_pass_timeout_ms);
                 const bool should_timeout =
-                    (action == GateAction::EXIT && !before_car && timed_out) ||
+                    ((action == GateAction::ENTRY || action == GateAction::EXIT) && timed_out) ||
                     (action == GateAction::MANUAL && !any_car && timed_out);
 
                 if (car_entered_gate) {
@@ -756,8 +756,10 @@ extern "C" void app_main(void) {
                     state = GateState::CAR_PASSING;
                     dashboard.set_barrier_state(true, "CAR_PASSING");
                 } else if (should_timeout) {
-                    ESP_LOGI(TAG, "No car passed (timeout, %s) -> CLOSE BARRIER",
-                             action == GateAction::EXIT ? "EXIT" : "MANUAL");
+                    const char* act_str = (action == GateAction::EXIT)
+                                              ? "EXIT"
+                                              : ((action == GateAction::ENTRY) ? "ENTRY" : "MANUAL");
+                    ESP_LOGI(TAG, "No car passed (timeout, %s) -> CLOSE BARRIER", act_str);
                     close_and_reset(barrier,
                                     relay,
                                     alert_relay,
