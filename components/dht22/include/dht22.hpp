@@ -15,6 +15,7 @@ struct Dht22Reading {
 class Dht22Sensor {
 public:
     static constexpr float DEFAULT_FIRE_TEMP_C = 50.0f;
+    static constexpr float DEFAULT_FIRE_HYSTERESIS_C = 5.0f;  // Phải nguội dưới (ngưỡng - 5°C) mới tắt báo cháy
     static constexpr float DEFAULT_RAPID_RISE_C = 5.0f;
     static constexpr int64_t MIN_SAMPLE_INTERVAL_US = 2000000LL;  // DHT22 tối thiểu 2s/lần
 

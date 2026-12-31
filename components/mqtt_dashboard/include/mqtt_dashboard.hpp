@@ -252,6 +252,7 @@ private:
     void save_cards_to_nvs();
     void save_auth_to_nvs();
     void save_offline_to_nvs();
+    uint8_t count_parked_unlocked() const;
     uint8_t count_reservations_unlocked() const;
     bool verify_driver_pin_hash(const std::array<uint8_t, 4>& uid, const char* pin_hash) const;
 

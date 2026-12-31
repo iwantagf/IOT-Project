@@ -400,8 +400,8 @@ class ParkingBackendState:
                     }
                 )
             total = int(src.get("total_slots", 6))
-            occ = int(src.get("occupied_slots", 0))
-            free = int(src.get("free_slots", max(0, total - occ)))
+            occ = len(parked_list)
+            free = max(0, total - occ)
             return {
                 "broker_online": self.broker_online,
                 "esp_online": self.esp_online,
@@ -423,8 +423,8 @@ class ParkingBackendState:
         with self.lock:
             src = self.guard_status or self.status
             total = int(src.get("total_slots", 0))
-            occ = int(src.get("occupied_slots", 0))
-            free = int(src.get("free_slots", max(0, total - occ)))
+            occ = len(self.parked) if total > 0 else 0
+            free = max(0, total - occ)
             return {
                 "broker_online": self.broker_online,
                 "free_slots": free,

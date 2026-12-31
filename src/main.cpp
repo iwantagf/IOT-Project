@@ -125,50 +125,6 @@ struct GuardButton {
     }
 };
 
-struct ParkedTracker {
-    static constexpr size_t MAX_PARKED = 32;
-    std::array<std::array<uint8_t, 4>, MAX_PARKED> uids{};
-    std::array<bool, MAX_PARKED> active{};
-
-    bool is_inside(const std::array<uint8_t, 4>& uid) const {
-        for (size_t i = 0; i < MAX_PARKED; ++i) {
-            if (active[i] && uids[i] == uid) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    bool mark_entered(const std::array<uint8_t, 4>& uid) {
-        if (is_inside(uid)) {
-            return false;
-        }
-        for (size_t i = 0; i < MAX_PARKED; ++i) {
-            if (!active[i]) {
-                uids[i] = uid;
-                active[i] = true;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    bool mark_exited(const std::array<uint8_t, 4>& uid) {
-        for (size_t i = 0; i < MAX_PARKED; ++i) {
-            if (active[i] && uids[i] == uid) {
-                active[i] = false;
-                uids[i].fill(0);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    void clear() {
-        active.fill(false);
-    }
-};
-
 void show_idle_screen(LCDI2C& oled,
                       bool car_at_entry,
                       bool car_at_exit,
@@ -455,7 +411,6 @@ extern "C" void app_main(void) {
     // 7. Vào trạng thái chờ (khôi phục cấu hình bền vững từ NVS nếu có)
     GateState state = GateState::IDLE;
     GateAction action = GateAction::NONE;
-    ParkedTracker parked{};
     bool prev_before_car = ir_before.is_detected();
     bool prev_after_car = ir_after.is_detected();
 
@@ -646,9 +601,6 @@ extern "C" void app_main(void) {
                 dashboard.publish_event("GUARD_SLOT_DEC", "---", "Bao ve bam nut tra 1 cho trong");
             } else if (slot_evt == GuardButton::Event::LONG_PRESS) {
                 ESP_LOGI(TAG, "GUARD HW BUTTON (HOLD) -> RESET SLOTS TO 0");
-                const ParkingStatus st_now = dashboard.get_status();
-                dashboard.set_slots(0, st_now.total_slots);
-                parked.clear();
                 dashboard.clear_parked_cards();
                 dashboard.publish_event("GUARD_SLOT_RESET", "---", "Bao ve dat lai bai trong (0 xe)");
             }
@@ -763,7 +715,7 @@ extern "C" void app_main(void) {
         SystemCommandAction sys_cmd = SystemCommandAction::NONE;
         if (dashboard.take_pending_system_command(&sys_cmd)) {
             if (sys_cmd == SystemCommandAction::RESET_PARKED) {
-                parked.clear();
+                dashboard.clear_parked_cards();
                 dashboard.publish_event("PARKED_RESET", "---", "Reset danh sach xe & so slot ve 0");
                 ESP_LOGI(TAG, "MQTT CMD -> RESET PARKED LIST");
             } else if (sys_cmd == SystemCommandAction::REBOOT) {
@@ -908,9 +860,9 @@ extern "C" void app_main(void) {
             }
         }
 
-        // Nếu người dùng bấm Reset 0 từ Dashboard -> xóa danh sách thẻ đang đỗ để đồng bộ
-        if (cur_status.occupied_slots == 0 && prev_occupied > 0 && state == GateState::IDLE) {
-            parked.clear();
+        // Đồng bộ an toàn: nếu số xe đang đỗ về 0 thì đảm bảo danh sách thẻ cũng trống
+        if (cur_status.occupied_slots == 0 && prev_occupied > 0 && state == GateState::IDLE &&
+            dashboard.parked_count() > 0) {
             dashboard.clear_parked_cards();
             ESP_LOGI(TAG, "Occupied reset to 0 -> cleared parked card list");
         }
@@ -1001,7 +953,7 @@ extern "C" void app_main(void) {
                             break;
                         }
 
-                        const bool is_exit = parked.is_inside(uid);
+                        const bool is_exit = dashboard.is_card_parked(uid);
                         const bool has_res = dashboard.has_reservation(uid);
 
                         if (!is_exit && !dashboard.is_card_authorized(uid)) {
@@ -1163,17 +1115,13 @@ extern "C" void app_main(void) {
                     const char* close_note = "Dong barie";
 
                     if (action == GateAction::ENTRY) {
-                        if (parked.mark_entered(last_uid)) {
-                            dashboard.mark_card_entered(last_uid);
-                        }
+                        dashboard.mark_card_entered(last_uid);
                         cooldown_uid = last_uid;
                         cooldown_until_ms = now_ms + SAME_CARD_COOLDOWN_MS;
                         close_evt = "CAR_ENTERED";
                         close_note = "Xe da vao bai - giam 1 cho trong";
                     } else if (action == GateAction::EXIT) {
-                        if (parked.mark_exited(last_uid)) {
-                            dashboard.mark_card_exited(last_uid);
-                        }
+                        dashboard.mark_card_exited(last_uid);
                         cooldown_uid = last_uid;
                         cooldown_until_ms = now_ms + SAME_CARD_COOLDOWN_MS;
                         close_evt = "CAR_EXITED";

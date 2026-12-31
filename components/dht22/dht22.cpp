@@ -180,7 +180,9 @@ esp_err_t Dht22Sensor::read(Dht22Reading* out_reading) {
     }
 
     const bool rapid_rise = has_prev_temp_ && ((temp_c - prev_temp_c_) >= DEFAULT_RAPID_RISE_C);
-    const bool over_temp = (temp_c >= fire_threshold_c_);
+    const float clear_threshold_c = fire_threshold_c_ - DEFAULT_FIRE_HYSTERESIS_C;
+    const bool over_temp = last_reading_.fire_alert ? (temp_c >= clear_threshold_c)
+                                                    : (temp_c >= fire_threshold_c_);
     prev_temp_c_ = temp_c;
     has_prev_temp_ = true;
 

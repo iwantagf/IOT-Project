@@ -1785,8 +1785,10 @@ void MqttDashboard::set_last_uid(const std::array<uint8_t, 4>& uid) {
 
 void MqttDashboard::set_slots(uint8_t occupied, uint8_t total) {
     const uint8_t safe_total = (total == 0) ? 1 : ((total > 200) ? 200 : total);
-    const uint8_t safe_occ = (occupied > safe_total) ? safe_total : occupied;
+    const uint8_t target_occ = (occupied > safe_total) ? safe_total : occupied;
 
+    std::array<std::array<uint8_t, 4>, MAX_PARKED> removed_uids{};
+    size_t removed_n = 0;
     bool changed = false;
     bool total_changed = false;
     if (!lock()) return;
@@ -1795,8 +1797,30 @@ void MqttDashboard::set_slots(uint8_t occupied, uint8_t total) {
         total_changed = true;
         changed = true;
     }
-    if (status_.occupied_slots != safe_occ) {
-        status_.occupied_slots = safe_occ;
+
+    // Số slot không trống luôn bằng đúng số thẻ đang có trong danh sách parked_
+    // Nếu yêu cầu giảm số xe đang đỗ (hoặc Reset 0 / giảm total_slots) -> xóa bớt các thẻ vào sớm nhất
+    while (count_parked_unlocked() > target_occ) {
+        int oldest_idx = -1;
+        for (size_t i = 0; i < parked_.size(); ++i) {
+            if (!parked_[i].active) continue;
+            if (oldest_idx < 0 || parked_[i].entry_uptime_s < parked_[oldest_idx].entry_uptime_s) {
+                oldest_idx = static_cast<int>(i);
+            }
+        }
+        if (oldest_idx < 0) break;
+        if (removed_n < removed_uids.size()) {
+            removed_uids[removed_n++] = parked_[oldest_idx].uid;
+        }
+        parked_[oldest_idx].active = false;
+        parked_[oldest_idx].uid.fill(0);
+        parked_[oldest_idx].entry_uptime_s = 0;
+        changed = true;
+    }
+
+    const uint8_t exact_occ = count_parked_unlocked();
+    if (status_.occupied_slots != exact_occ) {
+        status_.occupied_slots = exact_occ;
         changed = true;
     }
     unlock();
@@ -1804,38 +1828,65 @@ void MqttDashboard::set_slots(uint8_t occupied, uint8_t total) {
     if (total_changed) {
         save_config_to_nvs();
     }
+    for (size_t i = 0; i < removed_n; ++i) {
+        publish_user_vehicle(removed_uids[i], false, 0);
+    }
+    if (removed_n > 0) {
+        publish_parked();
+    }
     if (changed) {
-        publish_env();
         publish_status();
     }
 }
 
 void MqttDashboard::increment_occupied() {
+    // Số slot đang sử dụng phải khớp 100% số thẻ trong danh sách parked_ -> không tăng ảo khi không có thẻ
     bool changed = false;
     if (!lock()) return;
-    if (status_.occupied_slots < status_.total_slots) {
-        ++status_.occupied_slots;
+    const uint8_t exact_occ = count_parked_unlocked();
+    if (status_.occupied_slots != exact_occ) {
+        status_.occupied_slots = exact_occ;
         changed = true;
     }
     unlock();
-
     if (changed) {
-        publish_env();
         publish_status();
     }
 }
 
 void MqttDashboard::decrement_occupied() {
+    // Trả 1 chỗ trống = xóa 1 thẻ vào sớm nhất khỏi danh sách đang đỗ để occupied_slots == parked_count()
+    std::array<uint8_t, 4> removed_uid{};
+    bool removed = false;
     bool changed = false;
     if (!lock()) return;
-    if (status_.occupied_slots > 0) {
-        --status_.occupied_slots;
+    int oldest_idx = -1;
+    for (size_t i = 0; i < parked_.size(); ++i) {
+        if (!parked_[i].active) continue;
+        if (oldest_idx < 0 || parked_[i].entry_uptime_s < parked_[oldest_idx].entry_uptime_s) {
+            oldest_idx = static_cast<int>(i);
+        }
+    }
+    if (oldest_idx >= 0) {
+        removed_uid = parked_[oldest_idx].uid;
+        parked_[oldest_idx].active = false;
+        parked_[oldest_idx].uid.fill(0);
+        parked_[oldest_idx].entry_uptime_s = 0;
+        removed = true;
+        changed = true;
+    }
+    const uint8_t exact_occ = count_parked_unlocked();
+    if (status_.occupied_slots != exact_occ) {
+        status_.occupied_slots = exact_occ;
         changed = true;
     }
     unlock();
 
+    if (removed) {
+        publish_user_vehicle(removed_uid, false, 0);
+        publish_parked();
+    }
     if (changed) {
-        publish_env();
         publish_status();
     }
 }
@@ -1875,6 +1926,14 @@ void MqttDashboard::set_environment(float temp_c, float hum_pct, bool fire_alert
         publish_env();
         publish_status();
     }
+}
+
+uint8_t MqttDashboard::count_parked_unlocked() const {
+    uint8_t count = 0;
+    for (const auto& p : parked_) {
+        if (p.active) ++count;
+    }
+    return count;
 }
 
 uint8_t MqttDashboard::count_reservations_unlocked() const {
@@ -1969,19 +2028,19 @@ bool MqttDashboard::mark_card_entered(const std::array<uint8_t, 4>& uid) {
 
     int64_t entered_at_s = 0;
     bool stored = false;
-    for (auto& p : parked_) {
-        if (!p.active) {
-            p.uid = uid;
-            p.entry_uptime_s = esp_timer_get_time() / 1000000LL;
-            entered_at_s = p.entry_uptime_s;
-            p.active = true;
-            stored = true;
-            break;
+    if (count_parked_unlocked() < status_.total_slots) {
+        for (auto& p : parked_) {
+            if (!p.active) {
+                p.uid = uid;
+                p.entry_uptime_s = esp_timer_get_time() / 1000000LL;
+                entered_at_s = p.entry_uptime_s;
+                p.active = true;
+                stored = true;
+                break;
+            }
         }
     }
-    if (stored && status_.occupied_slots < status_.total_slots) {
-        ++status_.occupied_slots;
-    }
+    status_.occupied_slots = count_parked_unlocked();
     unlock();
 
     if (stored) {
@@ -2004,9 +2063,7 @@ bool MqttDashboard::mark_card_exited(const std::array<uint8_t, 4>& uid) {
             break;
         }
     }
-    if (removed && status_.occupied_slots > 0) {
-        --status_.occupied_slots;
-    }
+    status_.occupied_slots = count_parked_unlocked();
     unlock();
 
     if (removed) {
@@ -2029,11 +2086,13 @@ void MqttDashboard::clear_parked_cards() {
         p.uid.fill(0);
         p.entry_uptime_s = 0;
     }
+    status_.occupied_slots = 0;
     unlock();
     for (size_t i = 0; i < cleared_n; ++i) {
         publish_user_vehicle(cleared[i], false, 0);
     }
     publish_parked();
+    publish_status();
 }
 
 size_t MqttDashboard::parked_count() const {
