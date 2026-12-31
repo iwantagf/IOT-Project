@@ -472,6 +472,8 @@ extern "C" void app_main(void) {
     int64_t clear_start_ms = 0;
     int64_t last_rfid_poll_ms = 0;
     int64_t last_dht_poll_ms = 0;
+    int64_t last_dht_log_ms = 0;
+    uint8_t dht_fail_streak = 0;
     int64_t last_reserve_check_ms = 0;
 
     // Trạng thái học thẻ nhanh (giữ BTN_GATE + dí thẻ 5s -> tự thêm vào Whitelist NVS)
@@ -652,9 +654,19 @@ extern "C" void app_main(void) {
         if (dht_enabled && (now_ms - last_dht_poll_ms) >= DHT_POLL_INTERVAL_MS) {
             last_dht_poll_ms = now_ms;
             Dht22Reading reading{};
-            if (dht22.read(&reading) == ESP_OK && reading.valid) {
+            const esp_err_t dht_err = dht22.read(&reading);
+            if (dht_err == ESP_OK && reading.valid) {
+                dht_fail_streak = 0;
                 dashboard.set_environment(reading.temperature_c, reading.humidity_pct,
                                           reading.fire_alert, true);
+                if (last_dht_log_ms == 0 || (now_ms - last_dht_log_ms) >= 30000) {
+                    last_dht_log_ms = now_ms;
+                    ESP_LOGI(TAG, "DHT22 (GPIO%d): %.1f C, %.1f%% (fire=%d)",
+                             static_cast<int>(PIN_DHT22),
+                             static_cast<double>(reading.temperature_c),
+                             static_cast<double>(reading.humidity_pct),
+                             reading.fire_alert ? 1 : 0);
+                }
                 if (reading.fire_alert && state != GateState::FIRE_EMERGENCY) {
                     ESP_LOGE(TAG, "FIRE ALERT! Temp=%.1fC -> AUTO OPEN BARRIER!",
                              static_cast<double>(reading.temperature_c));
@@ -675,6 +687,17 @@ extern "C" void app_main(void) {
                                     "Nhiet do an toan - dong barie");
                     prev_before_car = before_car;
                     prev_after_car = after_car;
+                }
+            } else {
+                if (dht_fail_streak < 255) ++dht_fail_streak;
+                if (dht_fail_streak == 3) {
+                    dashboard.set_environment(0.0f, 0.0f, false, false);
+                }
+                if (dht_fail_streak == 1 || (now_ms - last_dht_log_ms) >= 15000) {
+                    last_dht_log_ms = now_ms;
+                    ESP_LOGW(TAG, "DHT22 read failed on GPIO%d: %s (streak=%u)",
+                             static_cast<int>(PIN_DHT22), esp_err_to_name(dht_err),
+                             static_cast<unsigned>(dht_fail_streak));
                 }
             }
         }

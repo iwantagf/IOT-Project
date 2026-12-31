@@ -6,7 +6,7 @@
 <title>SMART_PARKING // DRIVER PORTAL</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://unpkg.com/mqtt@5.10.3/dist/mqtt.min.js"></script>
 <style>
 :root,
@@ -60,20 +60,20 @@ html, body {
   min-height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  font-family: 'Be Vietnam Pro', ui-sans-serif, system-ui, sans-serif;
   font-size: 13px;
   line-height: 1.45;
 }
 
 .mono {
-  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-.serif { font-family: 'Instrument Serif', Georgia, serif; }
+.serif { font-family: 'Be Vietnam Pro', ui-sans-serif, system-ui, sans-serif; font-weight: 600; }
 
 .kicker {
-  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 11px;
   font-weight: 500;
   text-transform: uppercase;
@@ -466,13 +466,18 @@ tbody tr:hover { background: var(--surface); }
       <span id="brokerDot" class="dot warn"></span>
       <span id="brokerTxt">BROKER: INIT</span>
     </div>
+    <div class="tb-pill mono" style="margin-left:-1px">
+      <span id="uTopTempDot" class="dot"></span>
+      <span id="uTopTempTxt">--°C / --%</span>
+    </div>
     <div id="userChip" class="tb-pill mono hidden">
       <span class="dot ok"></span>
       <span id="userUidLabel">---</span>
     </div>
     <button class="btn" style="height:30px;margin-left:-1px" onclick="toggleTheme()" id="themeBtn">PAPER</button>
+    <a class="btn" style="height:30px;margin-left:-1px;text-decoration:none" href="index.html">PORTAL</a>
     <a class="btn" style="height:30px;margin-left:-1px;text-decoration:none" href="guard.html">BẢO VỆ</a>
-    <a class="btn" style="height:30px;margin-left:-1px;text-decoration:none" href="index.html">ADMIN</a>
+    <a class="btn" style="height:30px;margin-left:-1px;text-decoration:none" href="admin.html">ADMIN</a>
     <button id="logoutBtn" class="btn btn-err hidden" style="height:30px;margin-left:-1px" onclick="logout()">LOGOUT</button>
   </div>
 </header>
@@ -489,28 +494,23 @@ tbody tr:hover { background: var(--surface); }
   <button class="btn btn-err" onclick="connectMqtt()">[RETRY]</button>
 </div>
 
-<!-- ================= VIEW 1: AUTHENTICATION GATE ================= -->
+<!-- ================= VIEW 1: CARD UID LOOKUP GATE ================= -->
 <main id="authView" class="auth-wrap">
   <section class="auth-panel">
     <div class="auth-head">
-      <div class="kicker">AUTHENTICATED DRIVER ACCESS</div>
-      <h1 class="serif">Sign In With Registered RFID Card</h1>
+      <div class="kicker">TRA CỨU THẺ GỬI XE • KHÔNG CẦN MẬT KHẨU</div>
+      <h1 class="serif">Nhập mã UID thẻ để xem trạng thái</h1>
     </div>
 
     <div class="auth-body">
       <div id="authError" class="state-error hidden">
-        <span class="mono" id="authErrorMsg">▲ AUTHENTICATION_FAILED</span>
+        <span class="mono" id="authErrorMsg">▲ INVALID_UID</span>
         <button class="btn btn-err" style="height:24px" onclick="hideAuthError()">[OK]</button>
       </div>
 
       <div class="field">
-        <label class="kicker" for="loginUid">RFID CARD UID</label>
-        <input id="loginUid" class="input" type="text" placeholder="AA:BB:CC:DD">
-      </div>
-
-      <div class="field">
-        <label class="kicker" for="loginPin">DRIVER PIN (DEFAULT: 1234)</label>
-        <input id="loginPin" class="input" type="password" placeholder="••••" value="1234">
+        <label class="kicker" for="loginUid">MÃ UID THẺ (HOẶC BIỂN SỐ ĐÃ ĐĂNG KÝ)</label>
+        <input id="loginUid" class="input" type="text" placeholder="AA:BB:CC:DD hoặc 30A-12345" onkeydown="if(event.key==='Enter')login()">
       </div>
 
       <details style="border:1px solid var(--border);padding:8px 10px;background:var(--bg)">
@@ -522,12 +522,12 @@ tbody tr:hover { background: var(--surface); }
         </div>
       </details>
 
-      <button class="btn btn-primary" style="width:100%;height:36px" onclick="login()">SIGN IN TO PORTAL</button>
+      <button class="btn btn-primary" style="width:100%;height:36px" onclick="login()">XEM THÔNG TIN XE →</button>
     </div>
 
     <div class="auth-foot mono">
       <span id="regCardsHint">SYNCED CARDS: 0</span>
-      <span>SHA-256 PIN VERIFIED</span>
+      <span>KHÁCH VÃNG LAI / THẺ THÁNG</span>
     </div>
   </section>
 </main>
@@ -814,37 +814,41 @@ function connectMqtt() {
 
 function login() {
   hideAuthError();
-  const uid = normalizeUid(document.getElementById('loginUid').value);
-  const pin = document.getElementById('loginPin').value.trim();
+  const rawIdent = document.getElementById('loginUid').value.trim();
+
+  if (!rawIdent) {
+    showAuthError('NHẬP MÃ UID THẺ (VD: AA:BB:CC:DD) HOẶC BIỂN SỐ');
+    return;
+  }
+
+  let uid = normalizeUid(rawIdent);
+  let matched = uid ? syncedCards.find(c => normalizeUid(c.uid) === uid) : null;
+  if (!matched) {
+    const q = rawIdent.toLowerCase();
+    matched = syncedCards.find(c => String(c.label || '').trim().toLowerCase() === q) || null;
+    if (matched) uid = normalizeUid(matched.uid);
+  }
 
   if (!uid) {
-    showAuthError('INVALID_UID_FORMAT (USE AA:BB:CC:DD)');
+    showAuthError('UID KHÔNG HỢP LỆ (NHẬP 8 KÝ TỰ HEX, VD: AA:BB:CC:DD)');
     return;
   }
-  if (!pin || pin.length < 4) {
-    showAuthError('PIN_MUST_BE_AT_LEAST_4_DIGITS');
-    return;
-  }
-
-  const computedHash = sha256Hex(`${uid}:${pin}`).slice(0, 16);
-  const matched = syncedCards.find(c => normalizeUid(c.uid) === uid);
 
   if (matched) {
-    if (matched.pin_hash && matched.pin_hash !== computedHash) {
-      showAuthError('INVALID_PIN_FOR_REGISTERED_CARD');
-      return;
-    }
-    sessionUser = { uid, label: matched.label || 'REGISTERED DRIVER', verified: true, pinHash: computedHash };
-  } else if (syncedCards.length > 0 && statusData && statusData.require_whitelist) {
-    showAuthError('CARD_NOT_REGISTERED_IN_WHITELIST');
-    return;
+    sessionUser = {
+      uid,
+      label: matched.label || 'THẺ ĐÃ ĐĂNG KÝ',
+      verified: true,
+      pinHash: matched.pin_hash || '',
+    };
   } else {
-    // Allow guest/demo card login with default PIN 1234 when whitelist is open
-    if (pin !== '1234') {
-      showAuthError('UNREGISTERED_CARD: USE DEFAULT PIN 1234 OR REGISTER IN ADMIN');
-      return;
-    }
-    sessionUser = { uid, label: 'GUEST DRIVER', verified: false, pinHash: computedHash };
+    // Khách vãng lai: chỉ cần nhập đúng UID thẻ là xem được trạng thái & phí gửi xe
+    sessionUser = {
+      uid,
+      label: 'KHÁCH VÃNG LAI',
+      verified: false,
+      pinHash: '',
+    };
   }
 
   sessionStorage.setItem('sp_driver_session', JSON.stringify(sessionUser));
@@ -869,7 +873,7 @@ function enterPortal() {
   document.getElementById('userUidLabel').textContent = sessionUser.uid;
   document.getElementById('uUid').textContent = sessionUser.uid;
   document.getElementById('uLabel').textContent = sessionUser.label;
-  document.getElementById('uAuthMode').textContent = sessionUser.verified ? 'VERIFIED (SHA-256)' : 'OPEN MODE';
+  document.getElementById('uAuthMode').textContent = sessionUser.verified ? 'THẺ ĐÃ ĐĂNG KÝ' : 'KHÁCH VÃNG LAI (UID)';
   renderPortal();
   renderMyLogs();
 }
@@ -889,11 +893,24 @@ function fmtHms(sec) {
 }
 
 function renderPortal() {
-  // Fire Alert Banner (visible even on login screen!)
+  // Fire Alert Banner & Topbar Temp (visible even on login screen!)
   const isFire = Boolean(statusData && statusData.fire_alert);
   document.getElementById('fireBanner').classList.toggle('hidden', !isFire);
   if (isFire) {
     document.getElementById('fireTempTag').textContent = `${Number(statusData.temp_c || 0).toFixed(1)}°C`;
+  }
+  const uTopTxt = document.getElementById('uTopTempTxt');
+  const uTopDot = document.getElementById('uTopTempDot');
+  if (statusData && statusData.dht_valid) {
+    if (uTopTxt) {
+      uTopTxt.textContent = `${Number(statusData.temp_c).toFixed(1)}°C / ${Number(statusData.hum_pct).toFixed(0)}%`;
+      uTopTxt.style.color = isFire ? 'var(--err)' : 'var(--text)';
+    }
+    if (uTopDot) uTopDot.className = 'dot ' + (isFire ? 'err' : 'ok');
+  } else if (uTopTxt) {
+    uTopTxt.textContent = '--°C / --%';
+    uTopTxt.style.color = 'var(--muted)';
+    if (uTopDot) uTopDot.className = 'dot';
   }
 
   if (!sessionUser || !statusData) return;

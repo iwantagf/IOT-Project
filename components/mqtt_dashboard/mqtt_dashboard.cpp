@@ -1075,9 +1075,10 @@ void MqttDashboard::log_lan_access_info() const {
     ESP_LOGI(TAG, "MQTT Broker   : [%s] %s",
              bidx == 1 ? "BACKUP" : "PRIMARY",
              (bidx == 1 && has_backup_broker()) ? cfg_.backup_broker_uri : cfg_.broker_uri);
-    ESP_LOGI(TAG, "Dashboard LAN : %s", dash_url);
-    ESP_LOGI(TAG, "Guard Portal  : %s/guard.html", dash_url);
-    ESP_LOGI(TAG, "User WebApp   : %s/user.html", dash_url);
+    ESP_LOGI(TAG, "Portal LAN    : %s  (Chon Role: Guard / User / Admin)", dash_url);
+    ESP_LOGI(TAG, "  - Guard     : %s/guard.html", dash_url);
+    ESP_LOGI(TAG, "  - User      : %s/user.html", dash_url);
+    ESP_LOGI(TAG, "  - Admin     : %s/admin.html", dash_url);
     ESP_LOGI(TAG, "Topic Prefix  : %s", topic_prefix_.data());
     ESP_LOGI(TAG, "==============================================");
 }
@@ -1848,8 +1849,8 @@ void MqttDashboard::record_scan_result(bool ok) {
 void MqttDashboard::set_environment(float temp_c, float hum_pct, bool fire_alert, bool valid) {
     bool changed = false;
     if (!lock()) return;
-    const bool temp_diff = std::fabs(status_.temperature_c - temp_c) >= 0.3f;
-    const bool hum_diff = std::fabs(status_.humidity_pct - hum_pct) >= 1.0f;
+    const bool temp_diff = std::fabs(status_.temperature_c - temp_c) >= 0.1f;
+    const bool hum_diff = std::fabs(status_.humidity_pct - hum_pct) >= 0.5f;
     if (status_.dht_valid != valid || status_.fire_alert != fire_alert || temp_diff || hum_diff) {
         status_.temperature_c = temp_c;
         status_.humidity_pct = hum_pct;
@@ -1900,18 +1901,12 @@ bool MqttDashboard::verify_driver_pin_hash(const std::array<uint8_t, 4>& uid,
 void MqttDashboard::handle_reserve_command(const char* json) {
     char action[16]{};
     char uid_str[32]{};
-    char pin_hash[32]{};
     if (!extract_json_string(json, "action", action, sizeof(action)) ||
         !extract_json_string(json, "uid", uid_str, sizeof(uid_str))) {
         return;
     }
     std::array<uint8_t, 4> uid{};
     if (!parse_uid(uid_str, uid)) {
-        return;
-    }
-    extract_json_string(json, "pin_hash", pin_hash, sizeof(pin_hash));
-    if (!verify_command_auth(json) && !verify_driver_pin_hash(uid, pin_hash)) {
-        publish_event("CMD_UNAUTHORIZED", uid, "Tu choi dat cho (PIN khong hop le)");
         return;
     }
 

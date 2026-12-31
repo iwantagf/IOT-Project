@@ -18,6 +18,7 @@
   --text: #EDEDEB;
   --muted: #8A8A84;
   --accent: #FF4F00;
+  --accent-dim: rgba(255, 79, 0, 0.14);
   --ok: #00B86B;
   --ok-dim: rgba(0, 184, 107, 0.14);
   --warn: #EAB308;
@@ -33,6 +34,7 @@
   --text: #111111;
   --muted: #666660;
   --accent: #FF4F00;
+  --accent-dim: rgba(255, 79, 0, 0.12);
   --ok: #008F52;
   --ok-dim: rgba(0, 143, 82, 0.12);
   --warn: #B48300;
@@ -64,6 +66,7 @@ html, body {
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; justify-content: space-between;
   padding: 0 16px; gap: 10px;
+  position: sticky; top: 0; background: var(--bg); z-index: 20;
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .brand-sq { width: 10px; height: 10px; background: var(--accent); }
@@ -76,6 +79,11 @@ html, body {
 .fire-banner {
   background: var(--err); color: #FFFFFF; padding: 14px 16px;
   border-bottom: 1px solid var(--err); font-weight: 600;
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+}
+.checkout-banner {
+  background: var(--accent-dim); color: var(--text); padding: 12px 16px;
+  border-bottom: 1px solid var(--accent);
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
 }
 .err-bar {
@@ -93,7 +101,7 @@ html, body {
 }
 .btn:hover { background: var(--surface-hover); border-color: var(--muted); }
 .btn-sm { height: 30px; padding: 0 10px; font-size: 12px; }
-.btn-big { height: 72px; font-size: 18px; letter-spacing: 0.02em; }
+.btn-big { height: 68px; font-size: 17px; letter-spacing: 0.02em; }
 .btn-open { background: var(--ok); border-color: var(--ok); color: #0A0A0A; }
 .btn-open:hover { background: #009E5B; border-color: #009E5B; }
 .btn-close { background: var(--err); border-color: var(--err); color: #FFFFFF; }
@@ -116,9 +124,9 @@ html, body {
 .login-head { padding: 18px 20px; border-bottom: 1px solid var(--border); background: var(--bg); }
 .login-body { padding: 20px; display: flex; flex-direction: column; gap: 12px; }
 
-/* Ultra-Simple Guard Screen: ONLY Free Slots + Big Override Buttons */
+/* Guard Board */
 .board {
-  max-width: 760px;
+  max-width: 860px;
   margin: 0 auto;
   border-left: 1px solid var(--border);
   border-right: 1px solid var(--border);
@@ -127,11 +135,11 @@ html, body {
 }
 
 .hero-slots {
-  padding: 28px 24px;
+  padding: 24px;
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;
 }
-.hero-num { font-size: 56px; font-weight: 600; line-height: 1; }
+.hero-num { font-size: 54px; font-weight: 600; line-height: 1; }
 .hero-badge {
   padding: 8px 16px; border: 1px solid var(--ok); background: var(--ok-dim);
   color: var(--ok); font-size: 15px; font-weight: 700;
@@ -143,18 +151,42 @@ html, body {
   border-bottom: 1px solid var(--border);
 }
 .status-cell {
-  padding: 16px 24px;
-  display: flex; flex-direction: column; gap: 6px;
+  padding: 14px 24px;
+  display: flex; flex-direction: column; gap: 5px;
 }
 .status-cell:first-child { border-right: 1px solid var(--border); }
 
 .ctrl-block {
-  padding: 24px;
+  padding: 20px 24px;
   border-bottom: 1px solid var(--border);
-  display: flex; flex-direction: column; gap: 14px;
+  display: flex; flex-direction: column; gap: 12px;
 }
 .big-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .slot-triple { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+
+/* Fee / Parked Vehicles Table */
+.panel-head {
+  height: 40px; padding: 0 24px; border-bottom: 1px solid var(--border);
+  background: var(--surface); display: flex; align-items: center; justify-content: space-between;
+}
+.table-scroll { width: 100%; overflow-x: auto; border-bottom: 1px solid var(--border); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+thead th {
+  height: 34px; padding: 0 16px; border-bottom: 1px solid var(--border);
+  background: var(--surface); font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted);
+}
+tbody td { height: 42px; padding: 0 16px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+tbody tr:hover { background: var(--surface); }
+.ta-l { text-align: left; }
+.ta-r { text-align: right; }
+.fee-amt { color: var(--accent); font-weight: 700; font-size: 15px; }
+.fee-free { color: var(--ok); font-weight: 600; }
+
+.empty-box {
+  padding: 22px 24px; color: var(--muted); font-size: 13px;
+  border-bottom: 1px solid var(--border);
+}
 
 .hw-note {
   padding: 16px 24px;
@@ -167,14 +199,14 @@ html, body {
 .toast {
   position: fixed; bottom: 16px; right: 16px;
   border: 1px solid var(--accent); background: var(--surface);
-  padding: 10px 14px; font-size: 13px; font-weight: 600; display: none;
+  padding: 10px 14px; font-size: 13px; font-weight: 600; display: none; z-index: 90;
 }
 .toast.show { display: block; }
 
 @media (max-width: 580px) {
   .status-row, .big-pair, .slot-triple { grid-template-columns: 1fr; }
   .status-cell:first-child { border-right: none; border-bottom: 1px solid var(--border); }
-  .hero-num { font-size: 44px; }
+  .hero-num { font-size: 42px; }
 }
 </style>
 </head>
@@ -187,7 +219,10 @@ html, body {
   </div>
   <div class="tb-right">
     <div class="tb-pill"><span id="cDot" class="dot warn"></span><span id="cTxt">Đang nối cổng...</span></div>
+    <div class="tb-pill mono" style="margin-left:-1px"><span id="gTopTempDot" class="dot"></span><span id="gTopTempTxt">--°C / --%</span></div>
     <button class="btn btn-sm" style="margin-left:-1px" onclick="toggleTheme()" id="themeBtn">Nền sáng</button>
+    <a class="btn btn-sm" style="margin-left:-1px;text-decoration:none" href="index.html">Đổi vai trò</a>
+    <a class="btn btn-sm" style="margin-left:-1px;text-decoration:none" href="admin.html">Admin</a>
     <button id="outBtn" class="btn btn-sm hidden" style="margin-left:-1px" onclick="logout()">Thoát</button>
   </div>
 </header>
@@ -197,35 +232,40 @@ html, body {
   <span id="fireTemp" class="mono">--°C</span>
 </div>
 
+<div id="checkoutBar" class="checkout-banner hidden">
+  <span id="checkoutMsg" style="font-weight:600">---</span>
+  <button class="btn btn-sm" onclick="document.getElementById('checkoutBar').classList.add('hidden')">Đã thu</button>
+</div>
+
 <div id="errBar" class="err-bar hidden">
   <span>Mất kết nối cổng — Vẫn có thể dùng 2 nút nhấn cứng trực tiếp tại hộp điều khiển.</span>
   <button class="btn btn-sm" onclick="connectGate()">Thử lại</button>
 </div>
 
-<!-- ĐĂNG NHẬP ĐƠN GIẢN -->
+<!-- ĐĂNG NHẬP BẢO VỆ -->
 <main id="loginView" class="center-wrap">
   <section class="login-box">
     <div class="login-head">
       <div class="kicker">NHÂN VIÊN TRÔNG XE</div>
-      <h2 style="margin-top:4px;font-size:20px">Đăng nhập điều khiển cổng</h2>
+      <h2 style="margin-top:4px;font-size:20px">Đăng nhập trực cổng</h2>
     </div>
     <div class="login-body">
       <div id="lErr" class="err-bar hidden" style="border:1px solid var(--err)">Sai tài khoản hoặc mật khẩu.</div>
-      <input id="uIn" class="input" type="text" placeholder="Tên đăng nhập" value="admin">
-      <input id="pIn" class="input" type="password" placeholder="Mật khẩu" value="admin" onkeydown="if(event.key==='Enter')login()">
-      <button class="btn btn-primary" onclick="login()">Vào màn hình trực cổng</button>
-      <div style="font-size:12px;color:var(--muted);text-align:center">Mặc định: <span class="mono">admin / admin</span> (hoặc <span class="mono">baove / 123456</span>)</div>
+      <input id="uIn" class="input" type="text" placeholder="Tên đăng nhập" value="baove">
+      <input id="pIn" class="input" type="password" placeholder="Mật khẩu" value="123456" onkeydown="if(event.key==='Enter')login()">
+      <button class="btn btn-primary" onclick="login()">Vào ca trực</button>
+      <div style="font-size:12px;color:var(--muted);text-align:center">Mặc định: <span class="mono">baove / 123456</span> (hoặc <span class="mono">admin / admin</span>)</div>
     </div>
   </section>
 </main>
 
-<!-- MÀN HÌNH TỐI GIẢN: CHỈ SỐ CHỖ TRỐNG + NÚT ĐIỀU KHIỂN KHI CÓ LỖI -->
+<!-- BẢNG TRỰC BẢO VỆ: CHỖ TRỐNG + THU TIỀN XE ĐANG GỬI + NÚT ĐIỀU KHIỂN KHI LỖI -->
 <main id="boardView" class="board hidden">
   <section class="hero-slots">
     <div>
       <div class="kicker">SỐ CHỖ TRỐNG TRONG BÃI</div>
       <div class="hero-num mono" style="margin-top:8px">
-        <span id="freeNum">--</span><span style="font-size:26px;color:var(--muted)"> / <span id="totNum">4</span></span>
+        <span id="freeNum">--</span><span style="font-size:26px;color:var(--muted)"> / <span id="totNum">6</span></span>
       </div>
     </div>
     <div id="slotBadge" class="hero-badge">ĐANG TẢI...</div>
@@ -234,16 +274,41 @@ html, body {
   <section class="status-row">
     <div class="status-cell">
       <div class="kicker">THANH CHẮN CỔNG</div>
-      <div id="gateTxt" style="font-size:22px;font-weight:700">---</div>
+      <div id="gateTxt" style="font-size:20px;font-weight:700">---</div>
       <div id="carTxt" style="font-size:13px;color:var(--muted)">Đang chờ dữ liệu...</div>
     </div>
     <div class="status-cell">
-      <div class="kicker">NHIỆT ĐỘ BÃI XE</div>
-      <div id="tempTxt" class="mono" style="font-size:22px;font-weight:700">Bình thường</div>
-      <div id="safeTxt" style="font-size:13px;color:var(--muted)">An toàn</div>
+      <div class="kicker">NHIỆT ĐỘ &amp; ĐỘ ẨM BÃI XE (DHT22)</div>
+      <div id="tempTxt" class="mono" style="font-size:20px;font-weight:700">--°C / --%</div>
+      <div id="safeTxt" style="font-size:13px;color:var(--muted)">Đang chờ cảm biến...</div>
     </div>
   </section>
 
+  <!-- BẢNG XE ĐANG GỬI & TIỀN CẦN THU -->
+  <section>
+    <div class="panel-head">
+      <span style="font-weight:600">Xe đang gửi &amp; Tiền cần thu (<span id="parkedCount" class="mono">0</span> xe)</span>
+      <span class="kicker">15 PHÚT ĐẦU MIỄN PHÍ • 5.000đ / 30 PHÚT</span>
+    </div>
+
+    <div id="parkedEmpty" class="empty-box">Hiện không có xe nào đang gửi trong bãi.</div>
+
+    <div id="parkedWrap" class="table-scroll hidden">
+      <table>
+        <thead>
+          <tr>
+            <th class="ta-l">Biển số / Khách</th>
+            <th class="ta-l">Mã thẻ</th>
+            <th class="ta-r">Thời gian đã gửi</th>
+            <th class="ta-r">Tiền cần thu</th>
+          </tr>
+        </thead>
+        <tbody id="parkedBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ĐIỀU KHIỂN TRỰC TIẾP KHI CÓ LỖI -->
   <section class="ctrl-block">
     <div class="kicker">ĐIỀU KHIỂN TRỰC TIẾP KHI CÓ LỖI</div>
     <div class="big-pair">
@@ -251,7 +316,7 @@ html, body {
       <button class="btn btn-big btn-close" onclick="cmd('cmd/barrier', {cmd: 'CLOSE'}, 'Đã gửi lệnh ĐÓNG cổng')">ĐÓNG CỔNG</button>
     </div>
 
-    <div class="kicker" style="margin-top:8px">CHỈNH SỐ CHỖ TRỐNG THỦ CÔNG</div>
+    <div class="kicker" style="margin-top:6px">CHỈNH SỐ CHỖ TRỐNG THỦ CÔNG</div>
     <div class="slot-triple">
       <button class="btn" onclick="cmd('cmd/slots', {delta: -1}, 'Đã trả lại 1 chỗ trống')">+1 Chỗ trống</button>
       <button class="btn" onclick="cmd('cmd/slots', {delta: 1}, 'Đã trừ 1 chỗ trống')">-1 Chỗ trống</button>
@@ -261,8 +326,8 @@ html, body {
 
   <section class="hw-note">
     <div class="kicker">NÚT NHẤN CỨNG TẠI CỔNG (DÙNG KHI MẤT MẠNG / LỖI)</div>
-    <div>• <strong>Nút 1 (GPIO33):</strong> Bấm ngắn = MỞ / ĐÓNG cổng • Giữ nút + dí thẻ 5 giây = Tự thêm thẻ mới vào danh sách hợp lệ.</div>
-    <div>• <strong>Nút 2 (GPIO4):</strong> Bấm ngắn = trả lại 1 chỗ trống • Nhấn giữ 2 giây = đặt lại bãi trống (0 xe).</div>
+    <div>• <strong>Nút 1 (GPIO33):</strong> Bấm ngắn = MỞ / ĐÓNG cổng • Giữ nút + dí thẻ 5 giây = Tự thêm thẻ vào danh sách hợp lệ.</div>
+    <div>• <strong>Nút 2 (GPIO4):</strong> Bấm ngắn = trả lại 1 chỗ trống • Nhấn giữ 1.5 giây = đặt lại bãi trống (0 xe).</div>
   </section>
 </main>
 
@@ -272,11 +337,15 @@ html, body {
 const HOST = location.hostname || '127.0.0.1';
 const BROKER = localStorage.getItem('sp_lan_broker') || `ws://${HOST}:9001`;
 const PREFIX = (localStorage.getItem('sp_lan_prefix') || 'smart_parking/gate1').replace(/\/+$/, '');
-
 const DEFAULT_ADMIN_SHA256 = '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918';
+
 let client = null;
 let loggedIn = false;
 let authHashes = { user: DEFAULT_ADMIN_SHA256, pass: DEFAULT_ADMIN_SHA256 };
+let lastStatus = null;
+let lastStatusRxMs = 0;
+let cards = [];
+let parked = [];
 
 function sha256Hex(ascii) {
   function rr(v, a) { return (v >>> a) | (v << (32 - a)); }
@@ -325,6 +394,10 @@ function sha256Hex(ascii) {
   return res;
 }
 
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -359,6 +432,7 @@ function login() {
   document.getElementById('loginView').classList.add('hidden');
   document.getElementById('boardView').classList.remove('hidden');
   document.getElementById('outBtn').classList.remove('hidden');
+  renderParked();
 }
 
 function logout() {
@@ -367,6 +441,28 @@ function logout() {
   document.getElementById('boardView').classList.add('hidden');
   document.getElementById('outBtn').classList.add('hidden');
   document.getElementById('loginView').classList.remove('hidden');
+}
+
+function ownerLabel(uid) {
+  const found = cards.find(c => String(c.uid).toUpperCase() === String(uid).toUpperCase());
+  return (found && found.label) ? found.label : 'Khách vãng lai';
+}
+
+function currentUptimeSec() {
+  if (!lastStatus) return 0;
+  const delta = Math.max(0, Math.floor((Date.now() - lastStatusRxMs) / 1000));
+  return Number(lastStatus.uptime_s || 0) + delta;
+}
+
+function calcFeeVnd(sec) {
+  if (sec <= 900) return 0; // 15 phút đầu miễn phí
+  return Math.ceil((sec - 900) / 1800) * 5000;
+}
+
+function fmtDur(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
 function connectGate() {
@@ -385,7 +481,13 @@ function connectGate() {
     document.getElementById('cDot').className = 'dot ok';
     document.getElementById('cTxt').textContent = 'Đã kết nối cổng';
     document.getElementById('errBar').classList.add('hidden');
-    client.subscribe([`${PREFIX}/status`, `${PREFIX}/online`]);
+    client.subscribe([
+      `${PREFIX}/status`,
+      `${PREFIX}/cards`,
+      `${PREFIX}/parked`,
+      `${PREFIX}/event`,
+      `${PREFIX}/online`,
+    ]);
   });
 
   client.on('close', () => {
@@ -395,20 +497,41 @@ function connectGate() {
   });
 
   client.on('message', (topic, payload) => {
-    if (topic !== `${PREFIX}/status`) return;
     try {
       const d = JSON.parse(payload.toString());
-      render(d);
+      if (topic === `${PREFIX}/status`) {
+        lastStatus = d;
+        lastStatusRxMs = Date.now();
+        renderStatus(d);
+      } else if (topic === `${PREFIX}/cards`) {
+        cards = Array.isArray(d.cards) ? d.cards : [];
+        renderParked();
+      } else if (topic === `${PREFIX}/parked`) {
+        // Nếu có xe vừa rời khỏi danh sách -> tính tiền cần thu để báo bảo vệ ngay!
+        const nextParked = Array.isArray(d.parked) ? d.parked : [];
+        const exited = parked.filter(old => !nextParked.some(n => n.uid === old.uid));
+        parked = nextParked;
+        if (exited.length > 0 && loggedIn) {
+          const v = exited[0];
+          const dur = Math.max(0, currentUptimeSec() - Number(v.entry_uptime_s || 0));
+          const fee = calcFeeVnd(dur);
+          const feeStr = fee === 0 ? 'MIỄN PHÍ (<15 phút)' : (fee.toLocaleString('vi-VN') + ' đ');
+          document.getElementById('checkoutMsg').textContent =
+            `XE RA CỔNG: ${ownerLabel(v.uid)} (${v.uid}) — Gửi ${fmtDur(dur)} — CẦN THU: ${feeStr}`;
+          document.getElementById('checkoutBar').classList.remove('hidden');
+        }
+        renderParked();
+      }
     } catch (e) {}
   });
 }
 
-function render(d) {
+function renderStatus(d) {
   const isFire = Boolean(d.fire_alert);
   document.getElementById('fireBar').classList.toggle('hidden', !isFire);
   if (isFire) document.getElementById('fireTemp').textContent = `${Number(d.temp_c || 0).toFixed(1)}°C`;
 
-  const total = Number(d.total_slots) || 4;
+  const total = Number(d.total_slots) || 6;
   const free = Number(d.free_slots ?? Math.max(0, total - (Number(d.occupied_slots) || 0)));
 
   document.getElementById('freeNum').textContent = free;
@@ -424,11 +547,53 @@ function render(d) {
   document.getElementById('carTxt').textContent =
     (d.ir_before || d.ir_after) ? 'Có xe ở khu vực cổng' : 'Cổng đang trống';
 
+  const topTempTxt = document.getElementById('gTopTempTxt');
+  const topTempDot = document.getElementById('gTopTempDot');
   if (d.dht_valid) {
-    document.getElementById('tempTxt').textContent = `${Number(d.temp_c).toFixed(1)}°C`;
+    const tStr = `${Number(d.temp_c).toFixed(1)}°C / ${Number(d.hum_pct).toFixed(0)}%`;
+    document.getElementById('tempTxt').textContent = tStr;
     document.getElementById('tempTxt').style.color = isFire ? 'var(--err)' : 'var(--text)';
     document.getElementById('safeTxt').textContent = isFire ? 'CẢNH BÁO CHÁY!' : 'An toàn bình thường';
+    document.getElementById('safeTxt').style.color = isFire ? 'var(--err)' : 'var(--ok)';
+    if (topTempTxt) { topTempTxt.textContent = tStr; topTempTxt.style.color = isFire ? 'var(--err)' : 'var(--text)'; }
+    if (topTempDot) topTempDot.className = 'dot ' + (isFire ? 'err' : 'ok');
+  } else {
+    document.getElementById('tempTxt').textContent = '--°C / --%';
+    document.getElementById('tempTxt').style.color = 'var(--muted)';
+    document.getElementById('safeTxt').textContent = 'Chưa có tín hiệu DHT22 (GPIO32)';
+    document.getElementById('safeTxt').style.color = 'var(--muted)';
+    if (topTempTxt) { topTempTxt.textContent = '--°C / --%'; topTempTxt.style.color = 'var(--muted)'; }
+    if (topTempDot) topTempDot.className = 'dot';
   }
+}
+
+function renderParked() {
+  document.getElementById('parkedCount').textContent = parked.length;
+  const empty = document.getElementById('parkedEmpty');
+  const wrap = document.getElementById('parkedWrap');
+  if (parked.length === 0) {
+    wrap.classList.add('hidden');
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+  wrap.classList.remove('hidden');
+
+  const nowUp = currentUptimeSec();
+  document.getElementById('parkedBody').innerHTML = parked.map(p => {
+    const dur = Math.max(0, nowUp - Number(p.entry_uptime_s || 0));
+    const fee = calcFeeVnd(dur);
+    const feeHtml = fee === 0
+      ? `<span class="fee-free">Miễn phí</span>`
+      : `<span class="fee-amt">${fee.toLocaleString('vi-VN')} đ</span>`;
+    return `
+      <tr>
+        <td class="ta-l"><strong>${esc(ownerLabel(p.uid))}</strong></td>
+        <td class="ta-l mono" style="color:var(--muted)">${esc(p.uid)}</td>
+        <td class="ta-r mono">${esc(fmtDur(dur))}</td>
+        <td class="ta-r mono">${feeHtml}</td>
+      </tr>`;
+  }).join('');
 }
 
 function cmd(sub, payload, msg) {
@@ -459,6 +624,8 @@ function cmd(sub, payload, msg) {
     document.getElementById('boardView').classList.remove('hidden');
     document.getElementById('outBtn').classList.remove('hidden');
   }
+  // Cập nhật đồng hồ thời gian gửi & tiền thu mỗi giây
+  setInterval(() => { if (loggedIn && parked.length > 0) renderParked(); }, 1000);
 })();
 </script>
 </body>

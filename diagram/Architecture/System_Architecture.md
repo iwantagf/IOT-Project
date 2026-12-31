@@ -22,10 +22,10 @@ flowchart LR
         WS["WebSocket Port 9001<br/>(Browser Realtime)"]
     end
 
-    subgraph CLIENTS["3 Phân quyền WebApp (HTTP Port 8000)"]
-        ADMIN["Admin Ops Console (index.html)<br/>Kỹ thuật: NFR Telemetry, MQTT Stream, Broker Config"]
-        GUARD["Bảng Bảo vệ (guard.html)<br/>Tối giản: Số chỗ trống + Nút Mở/Đóng khi lỗi"]
-        USER["Driver WebApp (user.html)<br/>Khách gửi xe: Đăng nhập PIN, Xem chỗ trống, Đặt chỗ"]
+    subgraph CLIENTS["Portal Chọn Role (index.html — HTTP Port 8000)"]
+        ADMIN["Admin Ops Console (admin.html)<br/>Kỹ thuật: NFR Telemetry, MQTT Stream, Relay, Whitelist"]
+        GUARD["Bảng Bảo vệ (guard.html)<br/>Tối giản: Số chỗ trống, Tính tiền thu, Nút Mở/Đóng khi lỗi"]
+        USER["Driver WebApp (user.html)<br/>Khách gửi xe / Vãng lai: Nhập UID thẻ (không cần mật khẩu), Xem phí & Đặt chỗ"]
     end
 
     RFID --> RAM

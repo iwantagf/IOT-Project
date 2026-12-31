@@ -26,10 +26,21 @@ bool Dht22Sensor::decode_frame(const uint8_t raw[5], float* out_temp_c, float* o
     const uint16_t raw_hum = static_cast<uint16_t>((raw[0] << 8) | raw[1]);
     const uint16_t raw_temp = static_cast<uint16_t>(((raw[2] & 0x7F) << 8) | raw[3]);
 
-    float hum = static_cast<float>(raw_hum) / 10.0f;
-    float temp = static_cast<float>(raw_temp) / 10.0f;
-    if ((raw[2] & 0x80) != 0) {
-        temp = -temp;
+    float hum = 0.0f;
+    float temp = 0.0f;
+
+    // DHT22 (AM2302): raw_hum <= 1000 (0..100.0%). Nếu raw_hum > 1000 -> kiểm tra định dạng DHT11
+    if (raw_hum <= 1000) {
+        hum = static_cast<float>(raw_hum) / 10.0f;
+        temp = static_cast<float>(raw_temp) / 10.0f;
+        if ((raw[2] & 0x80) != 0) {
+            temp = -temp;
+        }
+    } else if (raw[0] <= 100 && raw[1] < 10 && raw[2] <= 80 && raw[3] < 10) {
+        hum = static_cast<float>(raw[0]) + static_cast<float>(raw[1]) / 10.0f;
+        temp = static_cast<float>(raw[2]) + static_cast<float>(raw[3]) / 10.0f;
+    } else {
+        return false;
     }
 
     if (hum < 0.0f || hum > 100.0f || temp < -40.0f || temp > 80.0f) {
@@ -89,43 +100,56 @@ int Dht22Sensor::wait_level(int expected_level, uint32_t timeout_us) const {
 }
 
 esp_err_t Dht22Sensor::read_raw_frame(uint8_t out_raw[5]) {
-    for (int i = 0; i < 5; ++i) {
-        out_raw[i] = 0;
-    }
+    auto attempt = [&](uint32_t start_low_us) -> esp_err_t {
+        for (int i = 0; i < 5; ++i) {
+            out_raw[i] = 0;
+        }
 
-    // Tín hiệu Start: kéo LOW tối thiểu 1ms, sau đó nhả HIGH 30us
-    gpio_set_level(data_pin_, 0);
-    esp_rom_delay_us(1200);
+        // Tín hiệu Start: kéo LOW (DHT22: 2ms, fallback DHT11: 18ms), sau đó nhả HIGH 20us
+        gpio_set_level(data_pin_, 0);
+        if (start_low_us >= 10000) {
+            vTaskDelay(pdMS_TO_TICKS(start_low_us / 1000));
+        } else {
+            esp_rom_delay_us(start_low_us);
+        }
 
-    portENTER_CRITICAL(&g_dht_mux);
+        portENTER_CRITICAL(&g_dht_mux);
 
-    gpio_set_level(data_pin_, 1);
-    esp_rom_delay_us(30);
+        gpio_set_level(data_pin_, 1);
+        esp_rom_delay_us(20);
 
-    // Chờ DHT22 phản hồi: LOW ~80us -> HIGH ~80us
-    if (wait_level(1, 100) < 0 || wait_level(0, 120) < 0 || wait_level(1, 120) < 0) {
+        // Chờ cảm biến phản hồi: LOW ~80us -> HIGH ~80us
+        if (wait_level(1, 100) < 0 || wait_level(0, 120) < 0 || wait_level(1, 120) < 0) {
+            portEXIT_CRITICAL(&g_dht_mux);
+            return ESP_ERR_TIMEOUT;
+        }
+
+        // Đọc 40 bit dữ liệu
+        for (int bit = 0; bit < 40; ++bit) {
+            if (wait_level(0, 100) < 0) {
+                portEXIT_CRITICAL(&g_dht_mux);
+                return ESP_ERR_TIMEOUT;
+            }
+            const int high_us = wait_level(1, 120);
+            if (high_us < 0) {
+                portEXIT_CRITICAL(&g_dht_mux);
+                return ESP_ERR_TIMEOUT;
+            }
+            if (high_us > 45) {
+                out_raw[bit / 8] |= static_cast<uint8_t>(1U << (7 - (bit % 8)));
+            }
+        }
+
         portEXIT_CRITICAL(&g_dht_mux);
-        return ESP_ERR_TIMEOUT;
-    }
+        return ESP_OK;
+    };
 
-    // Đọc 40 bit dữ liệu
-    for (int bit = 0; bit < 40; ++bit) {
-        if (wait_level(0, 90) < 0) {
-            portEXIT_CRITICAL(&g_dht_mux);
-            return ESP_ERR_TIMEOUT;
-        }
-        const int high_us = wait_level(1, 120);
-        if (high_us < 0) {
-            portEXIT_CRITICAL(&g_dht_mux);
-            return ESP_ERR_TIMEOUT;
-        }
-        if (high_us > 45) {
-            out_raw[bit / 8] |= static_cast<uint8_t>(1U << (7 - (bit % 8)));
-        }
+    // Thử chuẩn DHT22 trước (2ms LOW); nếu timeout thì thử lại 18ms LOW cho cảm biến DHT11
+    esp_err_t err = attempt(2000);
+    if (err == ESP_ERR_TIMEOUT) {
+        err = attempt(18000);
     }
-
-    portEXIT_CRITICAL(&g_dht_mux);
-    return ESP_OK;
+    return err;
 }
 
 esp_err_t Dht22Sensor::read(Dht22Reading* out_reading) {

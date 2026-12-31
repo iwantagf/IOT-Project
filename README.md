@@ -64,6 +64,9 @@
 | **Relay Kênh 2 — Cảnh báo** (`relay_ctrl`) | GPIO Output | `IN2 = GPIO27` | Active-LOW, 3 xung ngắn = lỗi thẻ/khóa cổng; 2 xung dài = bãi đầy |
 | **IR Trước Barie (Vào)** (`ir_sensor`) | GPIO Input | `GPIO34` | Active-LOW, debounce `50ms` |
 | **IR Sau Barie (Ra)** (`ir_sensor`) | GPIO Input | `GPIO35` | Active-LOW, debounce `50ms` |
+| **Cảm biến nhiệt độ/độ ẩm** (`dht22`) | 1-Wire | `GPIO32` | Cảnh báo cháy `>= 50°C` hoặc tăng đột ngột `>= +5°C` → tự mở barie + bật còi `IN2` |
+| **Nút cứng Bảo vệ 1 — Cổng & Học thẻ** | GPIO Input (Pull-up nội) | `GPIO33` | Bấm ngắn `< 1.5s`: Mở/Đóng cổng • Giữ nút + dí thẻ `5s`: tự thêm thẻ vào Whitelist (NVS) |
+| **Nút cứng Bảo vệ 2 — Chỗ trống (RAM)** | GPIO Input (Pull-up nội) | `GPIO4` | Bấm ngắn: trả lại `+1` chỗ trống • Nhấn giữ `>= 1.5s`: đặt lại bãi trống (`0` xe) |
 
 ### Luồng hoạt động cổng barie (Vào / Ra theo UID thẻ)
 1. **`IDLE`**: Hiển thị số chỗ trống (`SLOTS: X/Y FREE`), trạng thái kết nối MQTT (`SMART PARKING` hoặc `SMART PARKING - OFF`), chế độ cổng (`AUTO` / `HOLD OPEN` / `GATE LOCKED`), trạng thái 2 cảm biến IR (`CAR DETECTED: IN!`, `OUT!`, `IN/OUT` hoặc `BARRIER: CLOSED`), quét thẻ RFID và nhận lệnh từ MQTT Dashboard.
@@ -118,24 +121,37 @@ Hệ thống dùng giao thức **MQTT** gọn nhẹ (`espressif/mqtt` qua ESP-ID
    - Trên ESP32: có thể điền `MQTT_BACKUP_BROKER_URI` trong `src/main.cpp`; nếu server chính mất kết nối liên tiếp 3 lần (hoặc mất kết nối kéo dài), ESP32 tự chuyển sang broker dự phòng qua `esp_mqtt_client_set_uri`.
    - Trên Web Dashboard: hỗ trợ nhập ô **Backup Broker** trong ngăn cấu hình LAN (tự failover sau 2 lần retry), lưu cache trạng thái/thẻ/log vào `localStorage` để reload trang khi mất server vẫn xem được dữ liệu gần nhất, và cảnh báo `ESP32: STALE` nếu quá 40s không nhận heartbeat.
 
-### Hướng dẫn chạy MQTT Broker & Giao diện Web trong mạng LAN
+### Hướng dẫn chạy Server & Truy cập các trang theo Role trong mạng LAN
 1. **Xem địa chỉ IP mạng LAN của máy tính bằng `ip addr`:**
    ```bash
    ip -4 addr show
    ```
    Tìm địa chỉ `inet` ở card mạng đang nối LAN/Wi-Fi (thường tên `enp*`, `eth0` hoặc `wlan0`, ví dụ `192.168.1.134/24` → IP là `192.168.1.134`). *Tránh lấy nhầm `127.0.0.1` (`lo`) hoặc card ảo `docker0`, `virbr0`, `br-*`.*
 2. **Cập nhật thông tin Wi-Fi & IP Broker trong `src/main.cpp`:**
-   Chỉnh `WIFI_SSID`, `WIFI_PASS`, `MQTT_BROKER_URI = "mqtt://<IP_MAY_TINH>:1883"` (và `MQTT_BACKUP_BROKER_URI` nếu có máy dự phòng), sau đó chạy `idf.py -p /dev/ttyUSB0 flash monitor`.
-3. **Chạy Mosquitto Broker (Terminal 1):**
+   Chỉnh `WIFI_SSID`, `WIFI_PASS`, `MQTT_BROKER_URI = "mqtt://<IP_MAY_TINH>:1883"` (và `MQTT_BACKUP_BROKER_URI` nếu có máy dự phòng), sau đó build & nạp ESP32:
+   ```bash
+   idf.py -p /dev/ttyUSB0 flash monitor
+   ```
+3. **Chạy MQTT Broker Server (Terminal 1):**
    ```bash
    mosquitto -c components/mqtt_dashboard/broker/mosquitto.conf -v
    ```
-4. **Chạy Web Dashboard (Terminal 2):**
+4. **Chạy Web Server phục vụ 3 trang Role (Terminal 2):**
    ```bash
    python3 -m http.server 8000 -d components/mqtt_dashboard/web
    ```
-   - Truy cập trên máy tính: `http://localhost:8000`
-   - Truy cập trên điện thoại/máy khác cùng mạng LAN: `http://<IP_MAY_TINH>:8000` (cũng được ESP32 tự in ra ở `idf.py monitor`).
+5. **Địa chỉ truy cập WebApp (cùng chạy trên cổng `8000`):**
+   - **Trang chính chọn phân quyền (Portal):** mở `http://localhost:8000/` (trên máy tính) hoặc `http://<IP_MAY_TINH>:8000/` (trên điện thoại/máy khác cùng mạng LAN) — người dùng chỉ cần bấm chọn **Bảo vệ**, **Khách gửi xe** hoặc **Admin**, không cần nhớ đường dẫn từng trang.
+   - Đường dẫn trực tiếp từng Role:
+
+   | Role | Truy cập trên máy tính | Truy cập trên điện thoại / máy khác trong LAN | Tài khoản mặc định | Chức năng chính |
+   | :--- | :--- | :--- | :--- | :--- |
+   | **Trang chính (Chọn Role)** | `http://localhost:8000/` | `http://<IP_MAY_TINH>:8000/` | *Không cần đăng nhập* | Hiện trực tiếp chỗ trống, trạng thái barie, DHT22 và 3 nút chọn vào **Bảo vệ / Khách / Admin** |
+   | **Người trông xe (Bảo vệ)** | `http://localhost:8000/guard.html` | `http://<IP_MAY_TINH>:8000/guard.html` | `baove` / `123456` *(hoặc `admin` / `admin`)* | Giao diện tối giản không thuật ngữ kỹ thuật: hiện **số chỗ trống cỡ lớn**, **bảng xe đang gửi + thời gian & tiền cần thu** (tự báo số tiền khi xe ra cổng), báo cháy và nút to **MỞ CỔNG / ĐÓNG CỔNG**, chỉnh số chỗ khi có lỗi *(kèm 2 nút cứng `GPIO33` / `GPIO4` chạy độc lập khi mất mạng)* |
+   | **Khách gửi xe (User WebApp)** | `http://localhost:8000/user.html` | `http://<IP_MAY_TINH>:8000/user.html` | *Không cần mật khẩu* — chỉ nhập `UID thẻ` *(hoặc Biển số)* | Hỗ trợ cả khách vãng lai: xem số chỗ trống, nhiệt độ, trạng thái xe, thời gian gửi & phí tạm tính, lịch sử cá nhân và đặt giữ chỗ trước 15 phút |
+   | **Admin (Quản trị kỹ thuật)** | `http://localhost:8000/admin.html` | `http://<IP_MAY_TINH>:8000/admin.html` | `admin` / `admin` *(SHA-256)* | Giám sát toàn hệ thống, NFR Telemetry (`Latency`, `RFID ERR`, `NVS Queue`, `DHT22`), MQTT Stream, Relay, Whitelist, đổi mật khẩu, cấu hình broker |
+
+   *(Đường dẫn Portal LAN cũng được ESP32 tự động in ra trên `idf.py monitor` ngay khi nối Wi-Fi/MQTT.)*
 
 > [!IMPORTANT]
 > **Lưu ý về Tường lửa (Firewall) & Mạng LAN:**
@@ -160,8 +176,10 @@ Hệ thống dùng giao thức **MQTT** gọn nhẹ (`espressif/mqtt` qua ESP-ID
 | ESP32 → Web | `<prefix>/online` | Có | `"online"` / `"offline"` (LWT) |
 | ESP32 → Web | `<prefix>/status` | Có | `{"barrier_open":false,"gate_state":"IDLE","gate_mode":"AUTO","ir_before":false,"ir_after":false,"relay1_on":false,"relay2_on":false,"total_slots":6,"occupied_slots":0,"free_slots":6,"require_whitelist":false,"close_delay_ms":1000,"no_pass_timeout_ms":8000,"broker_index":0,"offline_queue":0,"last_uid":"---","uptime_s":120}` |
 | ESP32 → Web | `<prefix>/event` | Không | `{"uptime_s":120,"event":"CAR_ENTERED","uid":"AA:BB:CC:DD","note":"Xe da vao bai - giam 1 cho trong"}` *(có thêm `"buffered":true` nếu xả bù sau khi server sập)* |
-| ESP32 → Web | `<prefix>/cards` | Có | `{"cards":[{"uid":"AA:BB:CC:DD","label":"Xe A"}]}` |
+| ESP32 → Web | `<prefix>/cards` | Có | `{"cards":[{"uid":"AA:BB:CC:DD","label":"Xe A","pin_hash":"<sha256_16>"}]}` |
+| ESP32 → Web | `<prefix>/parked` | Có | `{"parked":[{"uid":"AA:BB:CC:DD","entry_uptime_s":45}],"reservations":[{"uid":"11:22:33:44","expire_uptime_s":950}]}` |
 | ESP32 → Web | `<prefix>/auth_res` | Không | `{"req_id":"...","action":"verify"\|"change","ok":true,"error":""}` |
+| Web → ESP32 | `<prefix>/cmd/reserve` | Không | `{"action":"reserve"\|"cancel","uid":"AA:BB:CC:DD","ttl_s":900}` *(chỉ cần UID thẻ hợp lệ)* |
 | Web → ESP32 | `<prefix>/cmd/auth` | Không | `{"action":"verify","auth_user":"<sha256>","auth_pass":"<sha256>","req_id":"..."}` hoặc `{"action":"change",...,"new_user_hash":"<sha256>","new_pass_hash":"<sha256>"}` |
 | Web → ESP32 | `<prefix>/cmd/barrier` | Không | `{"cmd":"OPEN"\|"CLOSE","auth_user":"<sha256>","auth_pass":"<sha256>"}` *(yêu cầu Admin SHA-256)* |
 | Web → ESP32 | `<prefix>/cmd/slots` | Không | `{"delta":1}`, `{"occupied_slots":0}`, hoặc `{"total_slots":10}` (`1..200`) *(kèm `auth_user`/`auth_pass`)* |
