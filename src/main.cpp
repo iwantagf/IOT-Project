@@ -2,12 +2,14 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "dht22.hpp"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -31,7 +33,17 @@ constexpr uint16_t DASHBOARD_WEB_PORT = 8000;
 constexpr const char* MQTT_TOPIC_PREFIX = "smart_parking/gate1";
 constexpr uint8_t TOTAL_PARKING_SLOTS = 6;
 
+constexpr gpio_num_t PIN_DHT22 = GPIO_NUM_32;
+constexpr gpio_num_t PIN_BTN_GATE = GPIO_NUM_33;  // Nút cứng bảo vệ: Mở / Đóng barie trực tiếp (nối GND)
+constexpr gpio_num_t PIN_BTN_SLOT = GPIO_NUM_4;   // Nút cứng bảo vệ: Bấm ngắn (-1 xe) / Giữ >=1.5s (Reset 0)
+constexpr float FIRE_TEMP_THRESHOLD_C = 50.0f;
 constexpr uint32_t IR_DEBOUNCE_MS = 50;
+constexpr int64_t BTN_DEBOUNCE_MS = 50;
+constexpr int64_t BTN_LONG_PRESS_MS = 1500;
+constexpr int64_t DHT_POLL_INTERVAL_MS = 3000;
+constexpr int64_t RESERVE_CHECK_INTERVAL_MS = 5000;
+constexpr int64_t LOCKOUT_DURATION_MS = 10000;
+constexpr uint8_t MAX_CONSECUTIVE_DENIED = 5;
 constexpr uint32_t RELAY_DENIED_PULSE_MS = 180;
 constexpr uint32_t RELAY_DENIED_GAP_MS = 120;
 constexpr int RELAY_DENIED_PULSES = 3;
@@ -50,6 +62,7 @@ enum class GateState : uint8_t {
     WAIT_CAR_PASS,
     CAR_PASSING,
     WAIT_CLOSE_DELAY,
+    FIRE_EMERGENCY,
 };
 
 enum class GateAction : uint8_t {
@@ -57,6 +70,52 @@ enum class GateAction : uint8_t {
     ENTRY,
     EXIT,
     MANUAL,
+};
+
+struct GuardButton {
+    gpio_num_t pin = GPIO_NUM_NC;
+    bool stable_pressed = false;
+    bool last_raw = false;
+    bool long_fired = false;
+    int64_t last_change_ms = 0;
+    int64_t press_start_ms = 0;
+
+    enum class Event : uint8_t { NONE, SHORT_PRESS, LONG_PRESS };
+
+    esp_err_t init(gpio_num_t gpio) {
+        pin = gpio;
+        gpio_config_t cfg{};
+        cfg.pin_bit_mask = (1ULL << static_cast<uint32_t>(pin));
+        cfg.mode = GPIO_MODE_INPUT;
+        cfg.pull_up_en = GPIO_PULLUP_ENABLE;
+        cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+        cfg.intr_type = GPIO_INTR_DISABLE;
+        return gpio_config(&cfg);
+    }
+
+    Event poll(int64_t now_ms) {
+        const bool raw = (gpio_get_level(pin) == 0);
+        if (raw != last_raw) {
+            last_raw = raw;
+            last_change_ms = now_ms;
+        }
+        if ((now_ms - last_change_ms) < BTN_DEBOUNCE_MS) {
+            return Event::NONE;
+        }
+        if (raw != stable_pressed) {
+            stable_pressed = raw;
+            if (stable_pressed) {
+                press_start_ms = now_ms;
+                long_fired = false;
+            } else if (!long_fired) {
+                return Event::SHORT_PRESS;
+            }
+        } else if (stable_pressed && !long_fired && (now_ms - press_start_ms) >= BTN_LONG_PRESS_MS) {
+            long_fired = true;
+            return Event::LONG_PRESS;
+        }
+        return Event::NONE;
+    }
 };
 
 struct ParkedTracker {
@@ -155,6 +214,15 @@ void show_open_screen(LCDI2C& oled,
     oled.print_line(6, uid_buf);
 }
 
+void show_fire_screen(LCDI2C& oled, float temp_c) {
+    char temp_buf[22];
+    std::snprintf(temp_buf, sizeof(temp_buf), "TEMP: %.1f C!", static_cast<double>(temp_c));
+    oled.print_line(0, "!! FIRE ALERT !!");
+    oled.print_line(2, "BARRIER: OPEN");
+    oled.print_line(4, "EVACUATE NOW!");
+    oled.print_line(6, temp_buf);
+}
+
 void signal_relay_pattern(RelayCtrl& alert_relay, int pulses, uint32_t on_ms, uint32_t off_ms) {
     for (int i = 0; i < pulses; ++i) {
         if (alert_relay.pulse(on_ms) != ESP_OK) {
@@ -224,6 +292,7 @@ void close_and_reset(ServoBarrier& barrier,
 
 extern "C" void app_main(void) {
     vTaskDelay(pdMS_TO_TICKS(300));
+    esp_task_wdt_add(nullptr);
 
     // 1. Khởi tạo OLED I2C (SDA=21, SCL=22, addr=0x3C)
     LCDI2C oled(I2C_NUM_0, GPIO_NUM_21, GPIO_NUM_22, 0x3C);
@@ -301,6 +370,19 @@ extern "C" void app_main(void) {
         return;
     }
 
+    // 5b. Khởi tạo DHT22 (GPIO32 - cảnh báo cháy) & 2 nút cứng cho người trông xe (GPIO33, GPIO4)
+    Dht22Sensor dht22(PIN_DHT22, FIRE_TEMP_THRESHOLD_C);
+    const bool dht_enabled = (dht22.init() == ESP_OK);
+    if (!dht_enabled) {
+        ESP_LOGW(TAG, "DHT22 init failed on GPIO%d - fire monitor disabled",
+                 static_cast<int>(PIN_DHT22));
+    }
+
+    GuardButton btn_gate{};
+    GuardButton btn_slot{};
+    btn_gate.init(PIN_BTN_GATE);
+    btn_slot.init(PIN_BTN_SLOT);
+
     // 6. Khởi tạo MQTT Dashboard (mạng LAN + NVS Persistence + Fail-Safe)
     MqttDashboardConfig dash_cfg{};
     dash_cfg.manage_wifi = true;
@@ -342,10 +424,15 @@ extern "C" void app_main(void) {
     std::array<uint8_t, 4> last_uid{};
     std::array<uint8_t, 4> cooldown_uid{};
     int64_t cooldown_until_ms = 0;
+    int64_t lockout_until_ms = 0;
+    uint8_t consecutive_denied = 0;
+    uint8_t consecutive_rfid_err = 0;
     int64_t full_alert_until_ms = 0;
     int64_t open_start_ms = 0;
     int64_t clear_start_ms = 0;
     int64_t last_rfid_poll_ms = 0;
+    int64_t last_dht_poll_ms = 0;
+    int64_t last_reserve_check_ms = 0;
 
     // Nếu trước khi mất điện đang ở chế độ HOLD_OPEN -> mở lại barie ngay
     if (init_st.gate_mode == GateOperatingMode::HOLD_OPEN) {
@@ -373,6 +460,7 @@ extern "C" void app_main(void) {
     ESP_LOGI(TAG, "System ready. Waiting for car / RFID card / MQTT command...");
 
     while (true) {
+        esp_task_wdt_reset();
         dashboard.poll_maintenance();
 
         bool before_car = false;
@@ -386,6 +474,86 @@ extern "C" void app_main(void) {
         const bool any_car = before_car || after_car;
         const int64_t now_ms = esp_timer_get_time() / 1000;
         const bool mqtt_online = dashboard.is_mqtt_connected();
+
+        // Nút nhấn cứng trực tiếp cho người trông xe (hoạt động cả khi mất mạng/server sập)
+        if (state != GateState::FIRE_EMERGENCY) {
+            const auto gate_evt = btn_gate.poll(now_ms);
+            if (gate_evt == GuardButton::Event::SHORT_PRESS ||
+                gate_evt == GuardButton::Event::LONG_PRESS) {
+                if (!barrier.is_open()) {
+                    ESP_LOGI(TAG, "GUARD HW BUTTON -> OPEN BARRIER");
+                    last_uid.fill(0);
+                    show_open_screen(oled, last_uid, "GUARD BTN OPEN", mqtt_online);
+                    if (barrier.open() == ESP_OK) {
+                        relay.on();
+                        dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
+                        open_start_ms = now_ms;
+                        state = GateState::WAIT_CAR_PASS;
+                        action = GateAction::MANUAL;
+                        dashboard.set_barrier_state(true, "WAIT_CAR_PASS");
+                        dashboard.publish_event("MANUAL_OPEN", "---", "Mo barie bang nut cung bao ve");
+                    }
+                } else {
+                    ESP_LOGI(TAG, "GUARD HW BUTTON -> CLOSE BARRIER");
+                    close_and_reset(barrier, relay, alert_relay, oled, dashboard, before_car, after_car,
+                                    last_uid, state, action, "MANUAL_CLOSE",
+                                    "Dong barie bang nut cung bao ve");
+                    prev_before_car = before_car;
+                    prev_after_car = after_car;
+                }
+            }
+
+            const auto slot_evt = btn_slot.poll(now_ms);
+            if (slot_evt == GuardButton::Event::SHORT_PRESS) {
+                ESP_LOGI(TAG, "GUARD HW BUTTON -> DECREMENT OCCUPIED (-1)");
+                dashboard.decrement_occupied();
+                dashboard.publish_event("GUARD_SLOT_DEC", "---", "Bao ve bam nut tra 1 cho trong");
+            } else if (slot_evt == GuardButton::Event::LONG_PRESS) {
+                ESP_LOGI(TAG, "GUARD HW BUTTON (HOLD) -> RESET SLOTS TO 0");
+                const ParkingStatus st_now = dashboard.get_status();
+                dashboard.set_slots(0, st_now.total_slots);
+                parked.clear();
+                dashboard.clear_parked_cards();
+                dashboard.publish_event("GUARD_SLOT_RESET", "---", "Bao ve dat lai bai trong (0 xe)");
+            }
+        }
+
+        // Cảm biến nhiệt độ/độ ẩm DHT22: phát hiện cháy tự mở barie thoát hiểm + bật còi Relay IN2
+        if (dht_enabled && (now_ms - last_dht_poll_ms) >= DHT_POLL_INTERVAL_MS) {
+            last_dht_poll_ms = now_ms;
+            Dht22Reading reading{};
+            if (dht22.read(&reading) == ESP_OK && reading.valid) {
+                dashboard.set_environment(reading.temperature_c, reading.humidity_pct,
+                                          reading.fire_alert, true);
+                if (reading.fire_alert && state != GateState::FIRE_EMERGENCY) {
+                    ESP_LOGE(TAG, "FIRE ALERT! Temp=%.1fC -> AUTO OPEN BARRIER!",
+                             static_cast<double>(reading.temperature_c));
+                    state = GateState::FIRE_EMERGENCY;
+                    action = GateAction::NONE;
+                    barrier.open();
+                    relay.on();
+                    alert_relay.on();
+                    show_fire_screen(oled, reading.temperature_c);
+                    dashboard.set_relay_state(relay.is_on(), alert_relay.is_on());
+                    dashboard.set_barrier_state(true, "FIRE_EMERGENCY");
+                    dashboard.publish_event("FIRE_ALERT", "---", "Phat hien chay DHT22 - mo barie khan cap");
+                } else if (!reading.fire_alert && state == GateState::FIRE_EMERGENCY) {
+                    ESP_LOGI(TAG, "Fire alert cleared -> returning to normal");
+                    alert_relay.off();
+                    close_and_reset(barrier, relay, alert_relay, oled, dashboard, before_car, after_car,
+                                    last_uid, state, action, "FIRE_CLEARED",
+                                    "Nhiet do an toan - dong barie");
+                    prev_before_car = before_car;
+                    prev_after_car = after_car;
+                }
+            }
+        }
+
+        // Tự hủy các lượt đặt chỗ hết hạn (15 phút)
+        if ((now_ms - last_reserve_check_ms) >= RESERVE_CHECK_INTERVAL_MS) {
+            last_reserve_check_ms = now_ms;
+            dashboard.expire_stale_reservations();
+        }
 
         // Xử lý lệnh điều khiển Relay trực tiếp từ MQTT Dashboard
         RelayCommand relay_cmd{};
@@ -586,10 +754,15 @@ extern "C" void app_main(void) {
         // Nếu người dùng bấm Reset 0 từ Dashboard -> xóa danh sách thẻ đang đỗ để đồng bộ
         if (cur_status.occupied_slots == 0 && prev_occupied > 0 && state == GateState::IDLE) {
             parked.clear();
+            dashboard.clear_parked_cards();
             ESP_LOGI(TAG, "Occupied reset to 0 -> cleared parked card list");
         }
 
         switch (state) {
+            case GateState::FIRE_EMERGENCY: {
+                break;
+            }
+
             case GateState::IDLE: {
                 const bool car_just_arrived_entry = before_car && !prev_before_car;
                 if (before_car != prev_before_car || after_car != prev_after_car ||
@@ -633,12 +806,19 @@ extern "C" void app_main(void) {
                     break;
                 }
 
+                if (now_ms < lockout_until_ms) {
+                    break;
+                }
+
                 if ((now_ms - last_rfid_poll_ms) >= RFID_POLL_INTERVAL_MS) {
                     last_rfid_poll_ms = now_ms;
+                    const int64_t scan_start_us = esp_timer_get_time();
                     std::array<uint8_t, 4> uid{};
                     err = rfid.read_uid(uid);
 
                     if (err == ESP_OK) {
+                        consecutive_rfid_err = 0;
+                        dashboard.record_scan_result(true);
                         if (uid == cooldown_uid && now_ms < cooldown_until_ms) {
                             break;
                         }
@@ -664,13 +844,24 @@ extern "C" void app_main(void) {
                         }
 
                         const bool is_exit = parked.is_inside(uid);
+                        const bool has_res = dashboard.has_reservation(uid);
 
                         if (!is_exit && !dashboard.is_card_authorized(uid)) {
-                            ESP_LOGW(TAG, "Card UID %02X:%02X:%02X:%02X DENIED (not in whitelist)",
-                                     uid[0], uid[1], uid[2], uid[3]);
+                            ++consecutive_denied;
+                            ESP_LOGW(TAG, "Card UID %02X:%02X:%02X:%02X DENIED (%u/%u)",
+                                     uid[0], uid[1], uid[2], uid[3],
+                                     static_cast<unsigned>(consecutive_denied),
+                                     static_cast<unsigned>(MAX_CONSECUTIVE_DENIED));
                             oled.print_line(4, "CARD DENIED!");
                             dashboard.publish_event("CARD_DENIED", uid, "The chua co trong Whitelist");
                             signal_card_denied(alert_relay);
+                            if (consecutive_denied >= MAX_CONSECUTIVE_DENIED) {
+                                consecutive_denied = 0;
+                                lockout_until_ms = (esp_timer_get_time() / 1000) + LOCKOUT_DURATION_MS;
+                                oled.print_line(4, "LOCKED 10s!");
+                                dashboard.publish_event("CLONE_LOCKOUT", uid,
+                                                        "Quet the sai lien tiep - khoa tam 10s");
+                            }
                             cooldown_uid = uid;
                             cooldown_until_ms = (esp_timer_get_time() / 1000) + SAME_CARD_COOLDOWN_MS;
                             show_idle_screen(oled,
@@ -680,7 +871,7 @@ extern "C" void app_main(void) {
                                              cur_status.total_slots,
                                              cur_status.gate_mode,
                                              mqtt_online);
-                        } else if (!is_exit && free_slots == 0) {
+                        } else if (!is_exit && free_slots == 0 && !has_res) {
                             ESP_LOGW(TAG, "Parking FULL -> reject entry");
                             oled.print_line(4, "PARKING FULL!");
                             dashboard.publish_event("PARKING_FULL", uid, "Bai het cho trong");
@@ -713,10 +904,14 @@ extern "C" void app_main(void) {
                                 state = GateState::WAIT_CAR_PASS;
                                 action = is_exit ? GateAction::EXIT : GateAction::ENTRY;
                                 dashboard.set_barrier_state(true, "WAIT_CAR_PASS");
+                                consecutive_denied = 0;
                                 dashboard.publish_event(
                                     is_exit ? "CARD_EXIT_OPEN" : "CARD_ENTRY_OPEN",
                                     uid,
                                     is_exit ? "Quet the ra - mo barie" : "Quet the vao - mo barie");
+                                const uint32_t latency_ms = static_cast<uint32_t>(
+                                    (esp_timer_get_time() - scan_start_us) / 1000LL);
+                                dashboard.set_last_latency_ms(latency_ms);
                             } else {
                                 ESP_LOGE(TAG, "Failed to open barrier");
                                 show_idle_screen(oled,
@@ -729,7 +924,17 @@ extern "C" void app_main(void) {
                             }
                         }
                     } else if (err != ESP_ERR_NOT_FOUND) {
-                        ESP_LOGW(TAG, "RC522 read error: %s", esp_err_to_name(err));
+                        dashboard.record_scan_result(false);
+                        ++consecutive_rfid_err;
+                        ESP_LOGW(TAG, "RC522 read error (%u): %s",
+                                 static_cast<unsigned>(consecutive_rfid_err),
+                                 esp_err_to_name(err));
+                        if (consecutive_rfid_err >= 5) {
+                            consecutive_rfid_err = 0;
+                            rfid.antenna_off();
+                            vTaskDelay(pdMS_TO_TICKS(10));
+                            rfid.antenna_on();
+                        }
                     }
                 }
                 break;
@@ -801,7 +1006,7 @@ extern "C" void app_main(void) {
 
                     if (action == GateAction::ENTRY) {
                         if (parked.mark_entered(last_uid)) {
-                            dashboard.increment_occupied();
+                            dashboard.mark_card_entered(last_uid);
                         }
                         cooldown_uid = last_uid;
                         cooldown_until_ms = now_ms + SAME_CARD_COOLDOWN_MS;
@@ -809,7 +1014,7 @@ extern "C" void app_main(void) {
                         close_note = "Xe da vao bai - giam 1 cho trong";
                     } else if (action == GateAction::EXIT) {
                         if (parked.mark_exited(last_uid)) {
-                            dashboard.decrement_occupied();
+                            dashboard.mark_card_exited(last_uid);
                         }
                         cooldown_uid = last_uid;
                         cooldown_until_ms = now_ms + SAME_CARD_COOLDOWN_MS;

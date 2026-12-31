@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SMART_PARKING // DRIVER PORTAL</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/mqtt@5.10.3/dist/mqtt.min.js"></script>
+<style>
+:root,
+[data-theme="dark"] {
+  --bg: #0A0A0A;
+  --surface: #121212;
+  --surface-hover: #181818;
+  --border: #242424;
+  --text: #EDEDEB;
+  --muted: #7A7A75;
+  --accent: #FF4F00;
+  --accent-dim: rgba(255, 79, 0, 0.14);
+  --ok: #00B86B;
+  --ok-dim: rgba(0, 184, 107, 0.14);
+  --warn: #EAB308;
+  --warn-dim: rgba(234, 179, 8, 0.14);
+  --err: #E52521;
+  --err-dim: rgba(229, 37, 33, 0.14);
+  --skel: #1C1C1C;
+  --skel-hi: #262626;
+}
+
+[data-theme="light"] {
+  --bg: #F5F5F0;
+  --surface: #EBEBE4;
+  --surface-hover: #E2E2DA;
+  --border: #D4D4CC;
+  --text: #111111;
+  --muted: #666660;
+  --accent: #FF4F00;
+  --accent-dim: rgba(255, 79, 0, 0.12);
+  --ok: #008F52;
+  --ok-dim: rgba(0, 143, 82, 0.12);
+  --warn: #B48300;
+  --warn-dim: rgba(180, 131, 0, 0.12);
+  --err: #CC1E1B;
+  --err-dim: rgba(204, 30, 27, 0.10);
+  --skel: #E0E0D8;
+  --skel-hi: #D4D4CC;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html, body {
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.mono {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.serif { font-family: 'Instrument Serif', Georgia, serif; }
+
+.kicker {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+.dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+.dot.ok { background: var(--ok); }
+.dot.warn { background: var(--warn); }
+.dot.err { background: var(--err); }
+.dot.accent { background: var(--accent); }
+
+.icon {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  fill: none;
+  flex-shrink: 0;
+}
+
+.hidden { display: none !important; }
+
+/* Buttons & Inputs */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease-out, color 150ms ease-out, border-color 150ms ease-out;
+}
+.btn:hover { background: var(--surface-hover); border-color: var(--muted); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
+.btn-primary:hover { background: #E04600; border-color: #E04600; }
+.btn-err { border-color: var(--err); color: var(--err); background: var(--err-dim); }
+.btn-err:hover { background: var(--err); color: #FFFFFF; }
+.btn-ok { border-color: var(--ok); color: var(--ok); background: var(--ok-dim); }
+.btn-ok:hover { background: var(--ok); color: #0A0A0A; }
+
+.input {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 12px;
+  width: 100%;
+  outline: none;
+  transition: border-color 150ms ease-out;
+}
+.input:focus { border-color: var(--accent); }
+.input::placeholder { color: var(--muted); }
+
+/* ================= TOP BAR ================= */
+.topbar {
+  height: 48px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  gap: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-sq { width: 10px; height: 10px; background: var(--accent); }
+
+.tb-right {
+  display: flex;
+  align-items: center;
+}
+
+.tb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  height: 30px;
+  border: 1px solid var(--border);
+  margin-left: -1px;
+  background: var(--surface);
+  font-size: 11px;
+}
+
+/* ================= FIRE ALERT BANNER ================= */
+.fire-banner {
+  border-bottom: 1px solid var(--err);
+  background: var(--err);
+  color: #FFFFFF;
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* ================= AUTH SCREEN ================= */
+.auth-wrap {
+  min-height: calc(100vh - 48px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.auth-panel {
+  width: 100%;
+  max-width: 440px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.auth-head {
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.auth-head h1 {
+  font-size: 24px;
+  font-weight: 400;
+  margin-top: 4px;
+}
+
+.auth-body {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.auth-foot {
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+/* ================= PORTAL GRID (12-COL HAIRLINE) ================= */
+.portal-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  width: 100%;
+}
+
+.metric-strip {
+  grid-column: span 12;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border);
+}
+
+.metric-cell {
+  padding: 16px;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 102px;
+  background: var(--bg);
+}
+.metric-cell:last-child { border-right: none; }
+
+.metric-val {
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.15;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.metric-sub {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.flat-bar { width: 100%; height: 3px; background: var(--border); margin-top: 4px; }
+.flat-bar-fill { height: 100%; background: var(--ok); transition: width 150ms ease-out; }
+.flat-bar-fill.err { background: var(--err); }
+
+.col-8 {
+  grid-column: span 8;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.col-4 {
+  grid-column: span 4;
+  border-bottom: 1px solid var(--border);
+}
+
+.col-12 {
+  grid-column: span 12;
+}
+
+.panel-head {
+  height: 38px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--surface);
+}
+
+.panel-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.slot-visual {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  border: 1px solid var(--border);
+}
+
+.slot-bay {
+  padding: 14px 12px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.slot-bay.occ { background: var(--accent-dim); }
+.slot-bay.res { background: var(--warn-dim); }
+.slot-bay.free { background: var(--ok-dim); }
+
+.kv-list {
+  border: 1px solid var(--border);
+}
+.kv-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.kv-row:last-child { border-bottom: none; }
+
+/* Table */
+.table-scroll { width: 100%; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+thead th {
+  height: 34px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+tbody td {
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+tbody tr:hover { background: var(--surface); }
+.ta-l { text-align: left; }
+.ta-c { text-align: center; }
+.ta-r { text-align: right; }
+
+.sem-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.sem-ok { border-color: var(--ok); color: var(--ok); background: var(--ok-dim); }
+.sem-warn { border-color: var(--warn); color: var(--warn); background: var(--warn-dim); }
+.sem-err { border-color: var(--err); color: var(--err); background: var(--err-dim); }
+.sem-accent { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+
+/* 3 States */
+@keyframes skelPulse { 0%,100% { background: var(--skel); } 50% { background: var(--skel-hi); } }
+.skel { display: inline-block; background: var(--skel); animation: skelPulse 1.4s ease-in-out infinite; }
+.state-empty {
+  padding: 18px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.state-error {
+  padding: 8px 12px;
+  border: 1px solid var(--err);
+  background: var(--err-dim);
+  color: var(--err);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+}
+
+.toast {
+  position: fixed;
+  bottom: 14px;
+  right: 14px;
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  color: var(--text);
+  padding: 8px 12px;
+  font-size: 11px;
+  z-index: 90;
+  display: none;
+}
+.toast.show { display: block; }
+
+@media (max-width: 960px) {
+  .metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric-cell:nth-child(2) { border-right: none; }
+  .metric-cell:nth-child(1), .metric-cell:nth-child(2) { border-bottom: 1px solid var(--border); }
+  .col-8, .col-4 { grid-column: span 12; border-right: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-sq"></span>
+    <span class="mono" style="font-size:12px;font-weight:600;letter-spacing:0.08em">SMART_PARKING // DRIVER PORTAL</span>
+  </div>
+  <div class="tb-right">
+    <div class="tb-pill mono">
+      <span id="brokerDot" class="dot warn"></span>
+      <span id="brokerTxt">BROKER: INIT</span>
+    </div>
+    <div id="userChip" class="tb-pill mono hidden">
+      <span class="dot ok"></span>
+      <span id="userUidLabel">---</span>
+    </div>
+    <button class="btn" style="height:30px;margin-left:-1px" onclick="toggleTheme()" id="themeBtn">PAPER</button>
+    <a class="btn" style="height:30px;margin-left:-1px;text-decoration:none" href="guard.html">BẢO VỆ</a>
+    <a class="btn" style="height:30px;margin-left:-1px;text-decoration:none" href="index.html">ADMIN</a>
+    <button id="logoutBtn" class="btn btn-err hidden" style="height:30px;margin-left:-1px" onclick="logout()">LOGOUT</button>
+  </div>
+</header>
+
+<!-- EMERGENCY FIRE ALERT BANNER (DHT22) -->
+<div id="fireBanner" class="fire-banner mono hidden">
+  <span id="fireBannerText">▲ EMERGENCY FIRE ALERT (DHT22) — BARRIER AUTO-OPENED FOR EVACUATION</span>
+  <span id="fireTempTag">--°C</span>
+</div>
+
+<!-- INLINE CONNECTION ERROR -->
+<div id="connErrorBar" class="state-error hidden" style="border-left:none;border-right:none;border-top:none">
+  <span class="mono" id="connErrorMsg">▲ MQTT_DISCONNECTED</span>
+  <button class="btn btn-err" onclick="connectMqtt()">[RETRY]</button>
+</div>
+
+<!-- ================= VIEW 1: AUTHENTICATION GATE ================= -->
+<main id="authView" class="auth-wrap">
+  <section class="auth-panel">
+    <div class="auth-head">
+      <div class="kicker">AUTHENTICATED DRIVER ACCESS</div>
+      <h1 class="serif">Sign In With Registered RFID Card</h1>
+    </div>
+
+    <div class="auth-body">
+      <div id="authError" class="state-error hidden">
+        <span class="mono" id="authErrorMsg">▲ AUTHENTICATION_FAILED</span>
+        <button class="btn btn-err" style="height:24px" onclick="hideAuthError()">[OK]</button>
+      </div>
+
+      <div class="field">
+        <label class="kicker" for="loginUid">RFID CARD UID</label>
+        <input id="loginUid" class="input" type="text" placeholder="AA:BB:CC:DD">
+      </div>
+
+      <div class="field">
+        <label class="kicker" for="loginPin">DRIVER PIN (DEFAULT: 1234)</label>
+        <input id="loginPin" class="input" type="password" placeholder="••••" value="1234">
+      </div>
+
+      <details style="border:1px solid var(--border);padding:8px 10px;background:var(--bg)">
+        <summary class="kicker" style="cursor:pointer">LAN BROKER SETTINGS</summary>
+        <div style="display:grid;gap:8px;margin-top:8px">
+          <input id="inBroker" class="input" type="text" placeholder="ws://192.168.1.100:9001">
+          <input id="inPrefix" class="input" type="text" placeholder="smart_parking/gate1">
+          <button class="btn" onclick="connectMqtt()">RECONNECT BROKER</button>
+        </div>
+      </details>
+
+      <button class="btn btn-primary" style="width:100%;height:36px" onclick="login()">SIGN IN TO PORTAL</button>
+    </div>
+
+    <div class="auth-foot mono">
+      <span id="regCardsHint">SYNCED CARDS: 0</span>
+      <span>SHA-256 PIN VERIFIED</span>
+    </div>
+  </section>
+</main>
+
+<!-- ================= VIEW 2: AUTHENTICATED USER PORTAL ================= -->
+<main id="portalView" class="portal-grid hidden">
+  <!-- TIER 1: METRIC STRIP -->
+  <section class="metric-strip">
+    <div class="metric-cell">
+      <div class="kicker">AVAILABLE SLOTS</div>
+      <div id="uFreeSlots" class="metric-val mono"><span class="skel" style="width:90px;height:28px"></span></div>
+      <div id="uSlotDelta" class="metric-sub mono"><span class="skel" style="width:130px;height:14px"></span></div>
+    </div>
+
+    <div class="metric-cell">
+      <div class="kicker">MY VEHICLE STATUS</div>
+      <div id="uMyState" class="metric-val mono" style="font-size:20px"><span class="skel" style="width:120px;height:26px"></span></div>
+      <div id="uMySub" class="metric-sub mono"><span class="skel" style="width:140px;height:14px"></span></div>
+    </div>
+
+    <div class="metric-cell">
+      <div class="kicker">DURATION &amp; EST. FEE</div>
+      <div id="uDuration" class="metric-val mono" style="font-size:22px">00:00:00</div>
+      <div id="uFee" class="metric-sub mono"><span>FEE: 0 VND</span><span>15M FREE</span></div>
+    </div>
+
+    <div class="metric-cell">
+      <div class="kicker">ENVIRONMENT (DHT22)</div>
+      <div id="uEnvVal" class="metric-val mono" style="font-size:22px"><span class="skel" style="width:120px;height:26px"></span></div>
+      <div id="uEnvSub" class="metric-sub mono"><span>SAFETY: CHECKING</span></div>
+    </div>
+  </section>
+
+  <!-- TIER 2 LEFT (SPAN-8): LIVE BAY MAP -->
+  <section class="col-8">
+    <div class="panel-head">
+      <span class="kicker">LIVE PARKING BAY OVERVIEW</span>
+      <span id="uGateBadge" class="sem-badge sem-ok">● GATE CLOSED</span>
+    </div>
+    <div class="panel-body">
+      <div id="bayLoading"><div class="skel" style="width:100%;height:78px"></div></div>
+      <div id="bayMap" class="slot-visual hidden"></div>
+      <div class="mono" style="font-size:11px;color:var(--muted);display:flex;gap:16px;flex-wrap:wrap">
+        <span><span class="dot ok"></span> AVAILABLE</span>
+        <span><span class="dot accent"></span> OCCUPIED</span>
+        <span><span class="dot warn"></span> RESERVED (15M HOLD)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- TIER 2 RIGHT (SPAN-4): SMART RESERVATION & DRIVER PROFILE -->
+  <aside class="col-4">
+    <div class="panel-head">
+      <span class="kicker">SMART SLOT RESERVATION</span>
+      <span id="resStatusBadge" class="sem-badge sem-ok">READY</span>
+    </div>
+    <div class="panel-body">
+      <div class="kv-list mono">
+        <div class="kv-row"><span class="kicker">DRIVER LABEL</span><strong id="uLabel">---</strong></div>
+        <div class="kv-row"><span class="kicker">CARD UID</span><span id="uUid">---</span></div>
+        <div class="kv-row"><span class="kicker">AUTH MODE</span><span id="uAuthMode">VERIFIED</span></div>
+        <div class="kv-row"><span class="kicker">RESERVATION</span><span id="uResTimer">NONE</span></div>
+      </div>
+
+      <div style="display:flex;gap:0">
+        <button id="btnReserve" class="btn btn-primary" style="flex:1" onclick="reserveMySlot()">RESERVE SLOT (15M)</button>
+        <button id="btnCancelRes" class="btn btn-err hidden" style="flex:1" onclick="cancelMySlot()">CANCEL RESERVATION</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- TIER 3 (COL-SPAN-12): PERSONAL ACCESS HISTORY -->
+  <section class="col-12">
+    <div class="panel-head">
+      <span class="kicker">MY ACCESS &amp; SAFETY HISTORY</span>
+      <span id="myLogCount" class="mono" style="font-size:11px;color:var(--muted)">0 RECORDS</span>
+    </div>
+
+    <div id="myLogsEmpty" class="state-empty">
+      <span class="mono">NO_PERSONAL_EVENTS_RECORDED_YET</span>
+      <button class="btn" onclick="reserveMySlot()">RESERVE A SLOT</button>
+    </div>
+
+    <div id="myLogsWrap" class="table-scroll hidden">
+      <table>
+        <thead>
+          <tr>
+            <th class="ta-l">TIME</th>
+            <th class="ta-c">EVENT</th>
+            <th class="ta-l">UID</th>
+            <th class="ta-l">DETAILS</th>
+            <th class="ta-r">SYNC</th>
+          </tr>
+        </thead>
+        <tbody id="myLogsBody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast mono"></div>
+
+<script>
+const DEFAULT_HOST = location.hostname || '127.0.0.1';
+const DEFAULT_BROKER = `ws://${DEFAULT_HOST}:9001`;
+const DEFAULT_PREFIX = 'smart_parking/gate1';
+
+let client = null;
+let topicPrefix = DEFAULT_PREFIX;
+let statusData = null;
+let syncedCards = [];
+let parkedList = [];
+let reserveList = [];
+let myLogs = [];
+let sessionUser = null;  // { uid, label, verified }
+
+/* Pure-JS SHA-256 (works over http:// LAN IP where crypto.subtle is unavailable) */
+function sha256Hex(ascii) {
+  function rr(v, a) { return (v >>> a) | (v << (32 - a)); }
+  const maxW = Math.pow(2, 32);
+  let res = '';
+  const words = [];
+  const bitLen = ascii.length * 8;
+  const h = sha256Hex.h = sha256Hex.h || [];
+  const k = sha256Hex.k = sha256Hex.k || [];
+  let pc = k.length;
+  const comp = {};
+  for (let c = 2; pc < 64; c++) {
+    if (!comp[c]) {
+      for (let i = 0; i < 313; i += c) comp[i] = c;
+      h[pc] = (Math.pow(c, 0.5) * maxW) | 0;
+      k[pc++] = (Math.pow(c, 1 / 3) * maxW) | 0;
+    }
+  }
+  ascii += '\x80';
+  while (ascii.length % 64 - 56) ascii += '\x00';
+  for (let i = 0; i < ascii.length; i++) {
+    const j = ascii.charCodeAt(i);
+    words[i >> 2] |= j << ((3 - i) % 4) * 8;
+  }
+  words[words.length] = (bitLen / maxW) | 0;
+  words[words.length] = bitLen;
+  const hash = h.slice(0, 8);
+  for (let j = 0; j < words.length;) {
+    const w = words.slice(j, j += 16);
+    const oldH = hash.slice(0);
+    for (let i = 0; i < 64; i++) {
+      const w15 = w[i - 15], w2 = w[i - 2];
+      const a = hash[0], e = hash[4];
+      const t1 = hash[7]
+        + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25))
+        + ((e & hash[5]) ^ ((~e) & hash[6]))
+        + k[i]
+        + (w[i] = (i < 16) ? w[i] : (
+          w[i - 16]
+          + (rr(w15, 7) ^ rr(w15, 18) ^ (w15 >>> 3))
+          + w[i - 7]
+          + (rr(w2, 17) ^ rr(w2, 19) ^ (w2 >>> 10))
+        ) | 0);
+      const t2 = (rr(a, 2) ^ rr(a, 13) ^ rr(a, 22))
+        + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+      hash.unshift((t1 + t2) | 0);
+      hash[4] = (hash[4] + t1) | 0;
+      hash.pop();
+    }
+    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldH[i]) | 0;
+  }
+  for (let i = 0; i < 8; i++) {
+    for (let j = 3; j + 1; j--) {
+      const b = (hash[i] >> (j * 8)) & 255;
+      res += ((b < 16) ? '0' : '') + b.toString(16);
+    }
+  }
+  return res;
+}
+
+function normalizeUid(raw) {
+  const clean = String(raw || '').toUpperCase().replace(/[^0-9A-F]/g, '');
+  if (clean.length !== 8) return null;
+  return clean.match(/.{2}/g).join(':');
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window._t);
+  window._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function toggleTheme() {
+  const html = document.documentElement;
+  const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  html.setAttribute('data-theme', next);
+  localStorage.setItem('sp_theme', next);
+  document.getElementById('themeBtn').textContent = next === 'dark' ? 'PAPER' : 'DARK';
+}
+
+function showAuthError(msg) {
+  document.getElementById('authErrorMsg').textContent = '▲ ' + msg;
+  document.getElementById('authError').classList.remove('hidden');
+}
+
+function hideAuthError() {
+  document.getElementById('authError').classList.add('hidden');
+}
+
+function connectMqtt() {
+  const brokerUrl = document.getElementById('inBroker').value.trim() || DEFAULT_BROKER;
+  topicPrefix = (document.getElementById('inPrefix').value.trim() || DEFAULT_PREFIX).replace(/\/+$/, '');
+  localStorage.setItem('sp_lan_broker', brokerUrl);
+  localStorage.setItem('sp_lan_prefix', topicPrefix);
+
+  if (client) { client.end(true); client = null; }
+  document.getElementById('brokerDot').className = 'dot warn';
+  document.getElementById('brokerTxt').textContent = 'BROKER: CONNECTING';
+  document.getElementById('connErrorBar').classList.add('hidden');
+
+  try {
+    client = mqtt.connect(brokerUrl, {
+      clientId: 'user_portal_' + Math.random().toString(16).slice(2, 8),
+      clean: true,
+      reconnectPeriod: 3000,
+    });
+  } catch (e) {
+    document.getElementById('brokerDot').className = 'dot err';
+    document.getElementById('brokerTxt').textContent = 'BROKER: ERROR';
+    document.getElementById('connErrorBar').classList.remove('hidden');
+    return;
+  }
+
+  client.on('connect', () => {
+    document.getElementById('brokerDot').className = 'dot ok';
+    document.getElementById('brokerTxt').textContent = 'BROKER: ONLINE';
+    document.getElementById('connErrorBar').classList.add('hidden');
+    client.subscribe([
+      `${topicPrefix}/status`,
+      `${topicPrefix}/cards`,
+      `${topicPrefix}/parked`,
+      `${topicPrefix}/event`,
+    ]);
+  });
+
+  client.on('close', () => {
+    document.getElementById('brokerDot').className = 'dot err';
+    document.getElementById('brokerTxt').textContent = 'BROKER: OFFLINE';
+    document.getElementById('connErrorBar').classList.remove('hidden');
+    document.getElementById('connErrorMsg').textContent = '▲ BROKER_DISCONNECTED: ' + brokerUrl;
+  });
+
+  client.on('message', (topic, payload) => {
+    try {
+      const data = JSON.parse(payload.toString());
+      if (topic === `${topicPrefix}/status`) {
+        statusData = data;
+        renderPortal();
+      } else if (topic === `${topicPrefix}/cards`) {
+        syncedCards = Array.isArray(data.cards) ? data.cards : [];
+        document.getElementById('regCardsHint').textContent = `SYNCED CARDS: ${syncedCards.length}`;
+      } else if (topic === `${topicPrefix}/parked`) {
+        parkedList = Array.isArray(data.parked) ? data.parked : [];
+        reserveList = Array.isArray(data.reservations) ? data.reservations : [];
+        renderPortal();
+      } else if (topic === `${topicPrefix}/event`) {
+        if (sessionUser && (data.uid === sessionUser.uid || String(data.event).includes('FIRE'))) {
+          myLogs.unshift({
+            time: new Date().toTimeString().slice(0, 8),
+            event: data.event || 'INFO',
+            uid: data.uid || '---',
+            note: data.note || '',
+            offline_sync: Boolean(data.offline_sync),
+          });
+          if (myLogs.length > 50) myLogs.pop();
+          renderMyLogs();
+        }
+      }
+    } catch (e) {}
+  });
+}
+
+function login() {
+  hideAuthError();
+  const uid = normalizeUid(document.getElementById('loginUid').value);
+  const pin = document.getElementById('loginPin').value.trim();
+
+  if (!uid) {
+    showAuthError('INVALID_UID_FORMAT (USE AA:BB:CC:DD)');
+    return;
+  }
+  if (!pin || pin.length < 4) {
+    showAuthError('PIN_MUST_BE_AT_LEAST_4_DIGITS');
+    return;
+  }
+
+  const computedHash = sha256Hex(`${uid}:${pin}`).slice(0, 16);
+  const matched = syncedCards.find(c => normalizeUid(c.uid) === uid);
+
+  if (matched) {
+    if (matched.pin_hash && matched.pin_hash !== computedHash) {
+      showAuthError('INVALID_PIN_FOR_REGISTERED_CARD');
+      return;
+    }
+    sessionUser = { uid, label: matched.label || 'REGISTERED DRIVER', verified: true, pinHash: computedHash };
+  } else if (syncedCards.length > 0 && statusData && statusData.require_whitelist) {
+    showAuthError('CARD_NOT_REGISTERED_IN_WHITELIST');
+    return;
+  } else {
+    // Allow guest/demo card login with default PIN 1234 when whitelist is open
+    if (pin !== '1234') {
+      showAuthError('UNREGISTERED_CARD: USE DEFAULT PIN 1234 OR REGISTER IN ADMIN');
+      return;
+    }
+    sessionUser = { uid, label: 'GUEST DRIVER', verified: false, pinHash: computedHash };
+  }
+
+  sessionStorage.setItem('sp_driver_session', JSON.stringify(sessionUser));
+  enterPortal();
+}
+
+function logout() {
+  sessionUser = null;
+  myLogs = [];
+  sessionStorage.removeItem('sp_driver_session');
+  document.getElementById('portalView').classList.add('hidden');
+  document.getElementById('authView').classList.remove('hidden');
+  document.getElementById('userChip').classList.add('hidden');
+  document.getElementById('logoutBtn').classList.add('hidden');
+}
+
+function enterPortal() {
+  document.getElementById('authView').classList.add('hidden');
+  document.getElementById('portalView').classList.remove('hidden');
+  document.getElementById('userChip').classList.remove('hidden');
+  document.getElementById('logoutBtn').classList.remove('hidden');
+  document.getElementById('userUidLabel').textContent = sessionUser.uid;
+  document.getElementById('uUid').textContent = sessionUser.uid;
+  document.getElementById('uLabel').textContent = sessionUser.label;
+  document.getElementById('uAuthMode').textContent = sessionUser.verified ? 'VERIFIED (SHA-256)' : 'OPEN MODE';
+  renderPortal();
+  renderMyLogs();
+}
+
+function calcFeeVnd(durationSec) {
+  if (durationSec <= 900) return 0; // First 15 min free
+  const blocks = Math.ceil((durationSec - 900) / 1800); // 5,000 VND per 30m
+  return blocks * 5000;
+}
+
+function fmtHms(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function renderPortal() {
+  // Fire Alert Banner (visible even on login screen!)
+  const isFire = Boolean(statusData && statusData.fire_alert);
+  document.getElementById('fireBanner').classList.toggle('hidden', !isFire);
+  if (isFire) {
+    document.getElementById('fireTempTag').textContent = `${Number(statusData.temp_c || 0).toFixed(1)}°C`;
+  }
+
+  if (!sessionUser || !statusData) return;
+
+  const total = Number(statusData.total_slots) || 4;
+  const occ = Number(statusData.occupied_slots) || 0;
+  const res = Number(statusData.reserved_slots) || 0;
+  const free = Number(statusData.free_slots ?? Math.max(0, total - occ - res));
+  const usedPct = total > 0 ? Math.round(((occ + res) / total) * 100) : 0;
+
+  document.getElementById('uFreeSlots').innerHTML =
+    `<span style="color:${free === 0 ? 'var(--err)' : 'var(--ok)'}">${free}</span><span style="font-size:14px;color:var(--muted)">/ ${total}</span>`;
+  document.getElementById('uSlotDelta').innerHTML =
+    `<div style="width:100%">
+       <div style="display:flex;justify-content:space-between"><span>OCC:${occ} · RES:${res}</span><span>${free === 0 ? '▲ FULL' : '● OPEN'}</span></div>
+       <div class="flat-bar"><div class="flat-bar-fill ${free === 0 ? 'err' : ''}" style="width:${usedPct}%"></div></div>
+     </div>`;
+
+  // My Vehicle Status
+  const myPark = parkedList.find(p => normalizeUid(p.uid) === sessionUser.uid);
+  const myRes = reserveList.find(r => normalizeUid(r.uid) === sessionUser.uid);
+  const uptime = Number(statusData.uptime_s) || 0;
+
+  if (myPark) {
+    const dur = Math.max(0, uptime - Number(myPark.entry_uptime_s || 0));
+    const fee = calcFeeVnd(dur);
+    document.getElementById('uMyState').innerHTML = `<span class="dot accent"></span><span>PARKED INSIDE</span>`;
+    document.getElementById('uMySub').innerHTML = `<span>ANTI-PASSBACK ACTIVE</span>`;
+    document.getElementById('uDuration').textContent = fmtHms(dur);
+    document.getElementById('uFee').innerHTML = `<span>EST: ${fee.toLocaleString('vi-VN')} VND</span><span>5K / 30M</span>`;
+  } else if (myRes) {
+    const rem = Math.max(0, Number(myRes.expire_uptime_s || 0) - uptime);
+    document.getElementById('uMyState').innerHTML = `<span class="dot warn"></span><span>SLOT RESERVED</span>`;
+    document.getElementById('uMySub').innerHTML = `<span>HOLD REMAINING: ${fmtHms(rem)}</span>`;
+    document.getElementById('uDuration').textContent = '00:00:00';
+    document.getElementById('uFee').innerHTML = `<span>FEE: 0 VND</span><span>HOLD ACTIVE</span>`;
+  } else {
+    document.getElementById('uMyState').innerHTML = `<span class="dot ok"></span><span>OUTSIDE LOT</span>`;
+    document.getElementById('uMySub').innerHTML = `<span>SCAN RFID AT GATE</span>`;
+    document.getElementById('uDuration').textContent = '00:00:00';
+    document.getElementById('uFee').innerHTML = `<span>FEE: 0 VND</span><span>15M FREE</span>`;
+  }
+
+  // Reservation controls
+  document.getElementById('btnReserve').classList.toggle('hidden', Boolean(myRes || myPark));
+  document.getElementById('btnCancelRes').classList.toggle('hidden', !myRes);
+  document.getElementById('uResTimer').textContent = myRes
+    ? `ACTIVE (${fmtHms(Math.max(0, Number(myRes.expire_uptime_s || 0) - uptime))})`
+    : (myPark ? 'CHECKED IN' : 'NONE');
+  document.getElementById('resStatusBadge').className = 'sem-badge ' + (myRes ? 'sem-warn' : (myPark ? 'sem-accent' : 'sem-ok'));
+  document.getElementById('resStatusBadge').textContent = myRes ? '● RESERVED' : (myPark ? '● PARKED' : '● READY');
+
+  // DHT22 Environment
+  if (statusData.dht_valid) {
+    document.getElementById('uEnvVal').innerHTML =
+      `<span style="color:${isFire ? 'var(--err)' : 'var(--text)'}">${Number(statusData.temp_c).toFixed(1)}°C</span><span style="font-size:14px;color:var(--muted)">${Number(statusData.hum_pct).toFixed(0)}%</span>`;
+    document.getElementById('uEnvSub').innerHTML = isFire
+      ? `<span style="color:var(--err)">▲ FIRE ALERT</span><span>EVACUATE</span>`
+      : `<span style="color:var(--ok)">● SAFE</span><span>DHT22 LIVE</span>`;
+  } else {
+    document.getElementById('uEnvVal').textContent = '--°C';
+    document.getElementById('uEnvSub').innerHTML = `<span>DHT22 SENSOR OFFLINE</span>`;
+  }
+
+  // Gate badge
+  const gBadge = document.getElementById('uGateBadge');
+  gBadge.className = 'sem-badge ' + (statusData.barrier_open ? 'sem-ok' : 'sem-warn');
+  gBadge.textContent = statusData.barrier_open ? '● GATE OPEN' : '● GATE CLOSED';
+
+  // Visual Slot Bay Map
+  document.getElementById('bayLoading').classList.add('hidden');
+  const mapEl = document.getElementById('bayMap');
+  mapEl.classList.remove('hidden');
+  let html = '';
+  for (let i = 0; i < total; i++) {
+    let cls = 'free', txt = '● AVAILABLE';
+    if (i < occ) { cls = 'occ'; txt = '■ OCCUPIED'; }
+    else if (i < occ + res) { cls = 'res'; txt = '◆ RESERVED'; }
+    html += `<div class="slot-bay ${cls} mono"><span class="kicker">BAY 0${i + 1}</span><strong>${txt}</strong></div>`;
+  }
+  mapEl.innerHTML = html;
+}
+
+function renderMyLogs() {
+  document.getElementById('myLogCount').textContent = `${myLogs.length} RECORDS`;
+  const empty = document.getElementById('myLogsEmpty');
+  const wrap = document.getElementById('myLogsWrap');
+  if (myLogs.length === 0) {
+    wrap.classList.add('hidden');
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+  wrap.classList.remove('hidden');
+  document.getElementById('myLogsBody').innerHTML = myLogs.map(l => `
+    <tr>
+      <td class="ta-l mono">${esc(l.time)}</td>
+      <td class="ta-c"><span class="sem-badge ${l.event.includes('FIRE') || l.event.includes('DENIED') ? 'sem-err' : 'sem-ok'}">● ${esc(l.event)}</span></td>
+      <td class="ta-l mono">${esc(l.uid)}</td>
+      <td class="ta-l">${esc(l.note || '---')}</td>
+      <td class="ta-r mono">${l.offline_sync ? 'NVS_SYNC' : 'LIVE'}</td>
+    </tr>
+  `).join('');
+}
+
+function reserveMySlot() {
+  if (!sessionUser || !client || !client.connected) {
+    toast('ERROR // BROKER OFFLINE');
+    return;
+  }
+  client.publish(`${topicPrefix}/cmd/reserve`, JSON.stringify({
+    action: 'reserve',
+    uid: sessionUser.uid,
+    pin_hash: sessionUser.pinHash || sha256Hex(`${sessionUser.uid}:1234`).slice(0, 16),
+    ttl_s: 900,
+  }), { qos: 1 });
+  toast('RESERVATION SENT (15M HOLD)');
+}
+
+function cancelMySlot() {
+  if (!sessionUser || !client || !client.connected) {
+    toast('ERROR // BROKER OFFLINE');
+    return;
+  }
+  client.publish(`${topicPrefix}/cmd/reserve`, JSON.stringify({
+    action: 'cancel',
+    uid: sessionUser.uid,
+    pin_hash: sessionUser.pinHash || sha256Hex(`${sessionUser.uid}:1234`).slice(0, 16),
+  }), { qos: 1 });
+  toast('RESERVATION CANCELED');
+}
+
+(function boot() {
+  const savedTheme = localStorage.getItem('sp_theme');
+  if (savedTheme === 'light' || savedTheme === 'dark') {
+    document.documentElement.setAttribute('data-theme', savedTheme);
+    document.getElementById('themeBtn').textContent = savedTheme === 'dark' ? 'PAPER' : 'DARK';
+  }
+  document.getElementById('inBroker').value = localStorage.getItem('sp_lan_broker') || DEFAULT_BROKER;
+  document.getElementById('inPrefix').value = localStorage.getItem('sp_lan_prefix') || DEFAULT_PREFIX;
+  connectMqtt();
+
+  const savedSession = sessionStorage.getItem('sp_driver_session');
+  if (savedSession) {
+    try {
+      sessionUser = JSON.parse(savedSession);
+      if (sessionUser && sessionUser.uid) enterPortal();
+    } catch (e) {}
+  }
+})();
+</script>
+</body>
+</html>

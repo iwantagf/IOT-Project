@@ -46,12 +46,14 @@ struct MqttDashboardConfig {
 
     // IP máy tính chạy Mosquitto trong mạng LAN (xem bằng lệnh `hostname -I` hoặc `ip a`)
     const char* broker_uri = "mqtt://192.168.1.100:1883";
+    const char* broker_cert_pem = nullptr;          // CA cert PEM tùy chọn khi dùng mqtts:// (TLS)
     const char* backup_broker_uri = "";             // Broker dự phòng khi server chính sập (tùy chọn)
     uint16_t dashboard_web_port = 8000;             // Cổng web LAN (python3 -m http.server 8000)
     const char* username = "";                      // Tùy chọn (nếu dùng broker có xác thực)
     const char* password = "";                      // Tùy chọn
     const char* client_id = "";                     // Để "" sẽ tự sinh theo MAC ESP32
     const char* topic_prefix = "smart_parking/gate1";
+    const char* hmac_secret = "SMART_PARKING_2026"; // Khóa ký xác thực event payload (SHA-256)
 
     uint8_t total_slots = 4;
     bool require_whitelist = false;
@@ -75,6 +77,7 @@ struct ParkingStatus {
     bool relay2_on = false;
     uint8_t total_slots = 4;
     uint8_t occupied_slots = 0;
+    uint8_t reserved_slots = 0;
     bool require_whitelist = false;
     bool auth_required = true;
     GateOperatingMode gate_mode = GateOperatingMode::AUTO;
@@ -82,6 +85,15 @@ struct ParkingStatus {
     uint32_t no_pass_timeout_ms = 8000;
     uint8_t active_broker_index = 0;  // 0 = primary, 1 = backup
     uint8_t offline_queue_count = 0;
+    uint32_t last_latency_ms = 0;
+    uint32_t scan_ok = 0;
+    uint32_t scan_err = 0;
+    float temperature_c = 0.0f;
+    float humidity_pct = 0.0f;
+    bool dht_valid = false;
+    bool fire_alert = false;
+    bool tls_enabled = false;
+    bool hmac_enabled = false;
     std::array<char, 24> gate_state{};
     std::array<char, 20> last_uid{};
 };
@@ -89,6 +101,19 @@ struct ParkingStatus {
 struct AuthorizedCard {
     std::array<uint8_t, 4> uid{};
     std::array<char, 32> label{};
+    std::array<char, 17> pin_hash{};  // 16 hex đầu SHA256("UID:PIN") cho Driver WebApp
+    bool active = false;
+};
+
+struct ParkedVehicle {
+    std::array<uint8_t, 4> uid{};
+    int64_t entry_uptime_s = 0;
+    bool active = false;
+};
+
+struct SlotReservation {
+    std::array<uint8_t, 4> uid{};
+    int64_t expire_uptime_s = 0;
     bool active = false;
 };
 
@@ -103,7 +128,10 @@ struct BufferedEvent {
 class MqttDashboard {
 public:
     static constexpr size_t MAX_CARDS = 32;
+    static constexpr size_t MAX_PARKED = 32;
+    static constexpr size_t MAX_RESERVATIONS = 16;
     static constexpr size_t MAX_OFFLINE_EVENTS = 24;
+    static constexpr int64_t DEFAULT_RESERVE_TTL_S = 900;
     static constexpr uint32_t MIN_CLOSE_DELAY_MS = 200;
     static constexpr uint32_t MAX_CLOSE_DELAY_MS = 15000;
     static constexpr uint32_t MIN_NO_PASS_TIMEOUT_MS = 2000;
@@ -142,18 +170,37 @@ public:
     void decrement_occupied();
     void set_gate_mode(GateOperatingMode mode);
     void set_timings(uint32_t close_delay_ms, uint32_t no_pass_timeout_ms);
+    void set_last_latency_ms(uint32_t latency_ms);
+    void record_scan_result(bool ok);
+    void set_environment(float temp_c, float hum_pct, bool fire_alert, bool valid);
     ParkingStatus get_status() const;
 
-    // Publish chủ động lên MQTT Broker (tự buffer sự kiện vào RAM nếu server đang sập)
+    // Theo dõi xe đang đỗ & đặt chỗ trên RAM (nhanh, không ghi mòn Flash)
+    bool is_card_parked(const std::array<uint8_t, 4>& uid) const;
+    bool mark_card_entered(const std::array<uint8_t, 4>& uid);
+    bool mark_card_exited(const std::array<uint8_t, 4>& uid);
+    void clear_parked_cards();
+    size_t parked_count() const;
+
+    esp_err_t reserve_slot(const std::array<uint8_t, 4>& uid,
+                           int64_t duration_s = DEFAULT_RESERVE_TTL_S);
+    esp_err_t cancel_reservation(const std::array<uint8_t, 4>& uid);
+    bool has_reservation(const std::array<uint8_t, 4>& uid) const;
+    void expire_stale_reservations();
+
+    // Publish chủ động lên MQTT Broker (tự buffer sự kiện vào NVS/RAM nếu server đang sập)
     esp_err_t publish_status();
     esp_err_t publish_event(const char* event, const char* uid, const char* note = "");
     esp_err_t publish_event(const char* event,
                             const std::array<uint8_t, 4>& uid,
                             const char* note = "");
     esp_err_t publish_cards();
+    esp_err_t publish_parked();
 
-    // Quản lý danh sách thẻ RFID hợp lệ (whitelist)
-    esp_err_t add_card(const std::array<uint8_t, 4>& uid, const char* label = "");
+    // Quản lý danh sách thẻ RFID hợp lệ (whitelist + PIN hash)
+    esp_err_t add_card(const std::array<uint8_t, 4>& uid,
+                       const char* label = "",
+                       const char* pin = "1234");
     esp_err_t remove_card(const std::array<uint8_t, 4>& uid);
     void clear_cards();
     bool is_card_authorized(const std::array<uint8_t, 4>& uid) const;
@@ -174,6 +221,14 @@ public:
 
     // Tiện ích (public để tái sử dụng & unit test)
     static void sha256_hex(const char* input, char out_hex[65]);
+    static void compute_pin_hash(const std::array<uint8_t, 4>& uid,
+                                 const char* pin,
+                                 char out_hex[17]);
+    static void compute_event_tag(const char* secret,
+                                  int64_t uptime_s,
+                                  const char* event,
+                                  const char* uid,
+                                  char out_hex[17]);
     static bool is_valid_sha256_hex(const char* hex);
     static bool constant_time_equals(const char* a, const char* b);
     static const char* gate_mode_to_str(GateOperatingMode mode);
@@ -196,6 +251,9 @@ private:
     void save_config_to_nvs();
     void save_cards_to_nvs();
     void save_auth_to_nvs();
+    void save_offline_to_nvs();
+    uint8_t count_reservations_unlocked() const;
+    bool verify_driver_pin_hash(const std::array<uint8_t, 4>& uid, const char* pin_hash) const;
 
     bool verify_command_auth(const char* json) const;
     void publish_auth_result(const char* req_id, const char* action, bool ok, const char* error = "");
@@ -223,6 +281,7 @@ private:
     void handle_relay_command(const char* json);
     void handle_system_command(const char* json);
     void handle_auth_command(const char* json);
+    void handle_reserve_command(const char* json);
 
     static void wifi_event_handler(void* arg,
                                    esp_event_base_t event_base,
@@ -265,6 +324,7 @@ private:
     std::array<char, 80> topic_status_{};
     std::array<char, 80> topic_event_{};
     std::array<char, 80> topic_cards_{};
+    std::array<char, 80> topic_parked_{};
     std::array<char, 80> topic_auth_res_{};
     std::array<char, 80> topic_cmd_barrier_{};
     std::array<char, 80> topic_cmd_slots_{};
@@ -273,6 +333,7 @@ private:
     std::array<char, 80> topic_cmd_relay_{};
     std::array<char, 80> topic_cmd_system_{};
     std::array<char, 80> topic_cmd_auth_{};
+    std::array<char, 80> topic_cmd_reserve_{};
     std::array<char, 32> client_id_{};
 
     std::array<char, 65> admin_user_hash_{};
@@ -280,6 +341,8 @@ private:
 
     ParkingStatus status_{};
     std::array<AuthorizedCard, MAX_CARDS> cards_{};
+    std::array<ParkedVehicle, MAX_PARKED> parked_{};
+    std::array<SlotReservation, MAX_RESERVATIONS> reservations_{};
 
     std::array<BufferedEvent, MAX_OFFLINE_EVENTS> offline_events_{};
     size_t offline_head_ = 0;

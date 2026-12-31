@@ -1,6 +1,8 @@
 #include "mqtt_dashboard.hpp"
 
 #include <cctype>
+#include <cinttypes>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -181,6 +183,9 @@ MqttDashboard::MqttDashboard(const MqttDashboardConfig& cfg) : cfg_(cfg) {
         clamp_u32(cfg_.no_pass_timeout_ms, MIN_NO_PASS_TIMEOUT_MS, MAX_NO_PASS_TIMEOUT_MS);
     status_.active_broker_index = 0;
     status_.offline_queue_count = 0;
+    status_.tls_enabled = (cfg_.broker_uri != nullptr &&
+                           std::strncmp(cfg_.broker_uri, "mqtts://", 8) == 0);
+    status_.hmac_enabled = (cfg_.hmac_secret != nullptr && cfg_.hmac_secret[0] != '\0');
     copy_str(status_.gate_state.data(), status_.gate_state.size(), "IDLE");
     copy_str(status_.last_uid.data(), status_.last_uid.size(), "---");
 
@@ -204,6 +209,7 @@ MqttDashboard::MqttDashboard(const MqttDashboardConfig& cfg) : cfg_(cfg) {
     build_topic(topic_prefix_.data(), "status", topic_status_.data(), topic_status_.size());
     build_topic(topic_prefix_.data(), "event", topic_event_.data(), topic_event_.size());
     build_topic(topic_prefix_.data(), "cards", topic_cards_.data(), topic_cards_.size());
+    build_topic(topic_prefix_.data(), "parked", topic_parked_.data(), topic_parked_.size());
     build_topic(topic_prefix_.data(), "auth_res", topic_auth_res_.data(), topic_auth_res_.size());
     build_topic(topic_prefix_.data(), "cmd/barrier", topic_cmd_barrier_.data(), topic_cmd_barrier_.size());
     build_topic(topic_prefix_.data(), "cmd/slots", topic_cmd_slots_.data(), topic_cmd_slots_.size());
@@ -212,6 +218,7 @@ MqttDashboard::MqttDashboard(const MqttDashboardConfig& cfg) : cfg_(cfg) {
     build_topic(topic_prefix_.data(), "cmd/relay", topic_cmd_relay_.data(), topic_cmd_relay_.size());
     build_topic(topic_prefix_.data(), "cmd/system", topic_cmd_system_.data(), topic_cmd_system_.size());
     build_topic(topic_prefix_.data(), "cmd/auth", topic_cmd_auth_.data(), topic_cmd_auth_.size());
+    build_topic(topic_prefix_.data(), "cmd/reserve", topic_cmd_reserve_.data(), topic_cmd_reserve_.size());
 }
 
 MqttDashboard::~MqttDashboard() {
@@ -245,6 +252,43 @@ void MqttDashboard::sha256_hex(const char* input, char out_hex[65]) {
         out_hex[i * 2 + 1] = kHex[digest[i] & 0x0F];
     }
     out_hex[64] = '\0';
+}
+
+void MqttDashboard::compute_pin_hash(const std::array<uint8_t, 4>& uid,
+                                     const char* pin,
+                                     char out_hex[17]) {
+    if (out_hex == nullptr) return;
+    char uid_str[20]{};
+    format_uid(uid, uid_str, sizeof(uid_str));
+    char combined[64]{};
+    const char* safe_pin = (pin != nullptr && pin[0] != '\0') ? pin : "1234";
+    std::snprintf(combined, sizeof(combined), "%s:%s", uid_str, safe_pin);
+    char full_hex[65]{};
+    sha256_hex(combined, full_hex);
+    std::memcpy(out_hex, full_hex, 16);
+    out_hex[16] = '\0';
+}
+
+void MqttDashboard::compute_event_tag(const char* secret,
+                                      int64_t uptime_s,
+                                      const char* event,
+                                      const char* uid,
+                                      char out_hex[17]) {
+    if (out_hex == nullptr) return;
+    if (secret == nullptr || secret[0] == '\0') {
+        copy_str(out_hex, 17, "none");
+        return;
+    }
+    char buf[192]{};
+    std::snprintf(buf, sizeof(buf), "%s|%lld|%s|%s",
+                  secret,
+                  static_cast<long long>(uptime_s),
+                  (event != nullptr) ? event : "",
+                  (uid != nullptr) ? uid : "");
+    char full_hex[65]{};
+    sha256_hex(buf, full_hex);
+    std::memcpy(out_hex, full_hex, 16);
+    out_hex[16] = '\0';
 }
 
 bool MqttDashboard::is_valid_sha256_hex(const char* hex) {
@@ -510,15 +554,28 @@ void MqttDashboard::init_nvs_and_load() {
         (nvs_get_str(handle, "adm_p_h", loaded_p_hash, &p_len) == ESP_OK &&
          is_valid_sha256_hex(loaded_p_hash));
 
+    struct NvsOfflineBlob {
+        uint32_t head;
+        uint32_t count;
+        BufferedEvent events[MAX_OFFLINE_EVENTS];
+    };
+    NvsOfflineBlob loaded_offline{};
+    size_t off_len = sizeof(loaded_offline);
+    const bool has_offline =
+        (nvs_get_blob(handle, "off_evts", &loaded_offline, &off_len) == ESP_OK &&
+         off_len == sizeof(loaded_offline) &&
+         loaded_offline.count <= MAX_OFFLINE_EVENTS &&
+         loaded_offline.head < MAX_OFFLINE_EVENTS);
+
     nvs_close(handle);
 
     if (lock()) {
         if (has_total) {
             status_.total_slots = (total == 0) ? 1 : ((total > 200) ? 200 : total);
         }
-        if (has_occ) {
-            status_.occupied_slots = (occ > status_.total_slots) ? status_.total_slots : occ;
-        }
+        // Số xe đang đỗ (occupied_slots) giữ thuần trên RAM theo thiết kế vận hành
+        (void)has_occ;
+        (void)occ;
         if (has_wl) {
             status_.require_whitelist = (req_wl != 0);
         }
@@ -541,16 +598,24 @@ void MqttDashboard::init_nvs_and_load() {
         if (has_p_hash) {
             copy_lower_hex(admin_pass_hash_.data(), loaded_p_hash);
         }
+        if (has_offline) {
+            offline_head_ = loaded_offline.head;
+            offline_count_ = loaded_offline.count;
+            for (size_t i = 0; i < MAX_OFFLINE_EVENTS; ++i) {
+                offline_events_[i] = loaded_offline.events[i];
+            }
+            status_.offline_queue_count = static_cast<uint8_t>(offline_count_);
+        }
         unlock();
     }
 
     ESP_LOGI(TAG,
-             "NVS restored: slots=%u/%u, wl=%s, mode=%s, cards=%u",
-             static_cast<unsigned>(status_.occupied_slots),
+             "NVS restored: total=%u (live slots in RAM), wl=%s, mode=%s, cards=%u, offline_q=%u",
              static_cast<unsigned>(status_.total_slots),
              status_.require_whitelist ? "ON" : "OFF",
              gate_mode_to_str(status_.gate_mode),
-             static_cast<unsigned>(card_count()));
+             static_cast<unsigned>(card_count()),
+             static_cast<unsigned>(offline_event_count()));
 }
 
 void MqttDashboard::save_config_to_nvs() {
@@ -565,11 +630,39 @@ void MqttDashboard::save_config_to_nvs() {
     }
 
     nvs_set_u8(handle, "total_slots", st.total_slots);
-    nvs_set_u8(handle, "occ_slots", st.occupied_slots);
     nvs_set_u8(handle, "req_wl", st.require_whitelist ? 1 : 0);
     nvs_set_u8(handle, "gate_mode", static_cast<uint8_t>(st.gate_mode));
     nvs_set_u32(handle, "close_ms", st.close_delay_ms);
     nvs_set_u32(handle, "timeout_ms", st.no_pass_timeout_ms);
+    nvs_commit(handle);
+    nvs_close(handle);
+}
+
+void MqttDashboard::save_offline_to_nvs() {
+    if (!nvs_ready_) {
+        return;
+    }
+
+    struct NvsOfflineBlob {
+        uint32_t head;
+        uint32_t count;
+        BufferedEvent events[MAX_OFFLINE_EVENTS];
+    };
+    NvsOfflineBlob blob{};
+    if (lock()) {
+        blob.head = static_cast<uint32_t>(offline_head_);
+        blob.count = static_cast<uint32_t>(offline_count_);
+        for (size_t i = 0; i < MAX_OFFLINE_EVENTS; ++i) {
+            blob.events[i] = offline_events_[i];
+        }
+        unlock();
+    }
+
+    nvs_handle_t handle = 0;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    nvs_set_blob(handle, "off_evts", &blob, sizeof(blob));
     nvs_commit(handle);
     nvs_close(handle);
 }
@@ -746,6 +839,7 @@ void MqttDashboard::queue_offline_event(const char* event,
 
     status_.offline_queue_count = static_cast<uint8_t>(offline_count_);
     unlock();
+    save_offline_to_nvs();
 }
 
 void MqttDashboard::flush_offline_events() {
@@ -805,6 +899,7 @@ void MqttDashboard::flush_offline_events() {
     }
 
     if (flushed > 0) {
+        save_offline_to_nvs();
         ESP_LOGI(TAG, "Flushed %u buffered offline event(s) to MQTT broker",
                  static_cast<unsigned>(flushed));
     }
@@ -981,6 +1076,8 @@ void MqttDashboard::log_lan_access_info() const {
              bidx == 1 ? "BACKUP" : "PRIMARY",
              (bidx == 1 && has_backup_broker()) ? cfg_.backup_broker_uri : cfg_.broker_uri);
     ESP_LOGI(TAG, "Dashboard LAN : %s", dash_url);
+    ESP_LOGI(TAG, "Guard Portal  : %s/guard.html", dash_url);
+    ESP_LOGI(TAG, "User WebApp   : %s/user.html", dash_url);
     ESP_LOGI(TAG, "Topic Prefix  : %s", topic_prefix_.data());
     ESP_LOGI(TAG, "==============================================");
 }
@@ -1151,6 +1248,9 @@ esp_err_t MqttDashboard::start_mqtt() {
 
     esp_mqtt_client_config_t mqtt_cfg{};
     mqtt_cfg.broker.address.uri = cfg_.broker_uri;
+    if (cfg_.broker_cert_pem != nullptr && cfg_.broker_cert_pem[0] != '\0') {
+        mqtt_cfg.broker.verification.certificate = cfg_.broker_cert_pem;
+    }
     mqtt_cfg.credentials.client_id = client_id_.data();
     if (cfg_.username != nullptr && cfg_.username[0] != '\0') {
         mqtt_cfg.credentials.username = cfg_.username;
@@ -1262,13 +1362,15 @@ void MqttDashboard::handle_mqtt_connected() {
     esp_mqtt_client_subscribe(mqtt_client_, topic_cmd_relay_.data(), 1);
     esp_mqtt_client_subscribe(mqtt_client_, topic_cmd_system_.data(), 1);
     esp_mqtt_client_subscribe(mqtt_client_, topic_cmd_auth_.data(), 1);
+    esp_mqtt_client_subscribe(mqtt_client_, topic_cmd_reserve_.data(), 1);
 
     esp_mqtt_client_publish(mqtt_client_, topic_online_.data(), "online", 6, 1, 1);
 
-    // Đẩy bù các sự kiện đã lưu tạm lúc server sập trước khi đồng bộ status/cards
+    // Đẩy bù các sự kiện đã lưu tạm lúc server sập trước khi đồng bộ status/cards/parked
     flush_offline_events();
     publish_status();
     publish_cards();
+    publish_parked();
 }
 
 void MqttDashboard::handle_mqtt_disconnected() {
@@ -1305,6 +1407,12 @@ void MqttDashboard::handle_mqtt_message(const char* topic,
 
     if (topic_matches(topic_cmd_auth_.data())) {
         handle_auth_command(payload);
+        return;
+    }
+
+    // Lệnh đặt chỗ từ Driver WebApp xác thực bằng pin_hash của chính thẻ (hoặc Admin SHA-256)
+    if (topic_matches(topic_cmd_reserve_.data())) {
+        handle_reserve_command(payload);
         return;
     }
 
@@ -1462,7 +1570,9 @@ void MqttDashboard::handle_cards_command(const char* json) {
     }
 
     if (iequals(action, "add")) {
-        if (add_card(uid, label) == ESP_OK) {
+        char pin[16]{};
+        const bool has_pin = extract_json_string(json, "pin", pin, sizeof(pin));
+        if (add_card(uid, label, has_pin ? pin : "1234") == ESP_OK) {
             publish_cards();
             publish_event("CARD_ADDED", uid, (label[0] != '\0') ? label : "Them the hop le");
         }
@@ -1669,16 +1779,23 @@ void MqttDashboard::set_slots(uint8_t occupied, uint8_t total) {
     const uint8_t safe_occ = (occupied > safe_total) ? safe_total : occupied;
 
     bool changed = false;
+    bool total_changed = false;
     if (!lock()) return;
-    if (status_.total_slots != safe_total || status_.occupied_slots != safe_occ) {
+    if (status_.total_slots != safe_total) {
         status_.total_slots = safe_total;
+        total_changed = true;
+        changed = true;
+    }
+    if (status_.occupied_slots != safe_occ) {
         status_.occupied_slots = safe_occ;
         changed = true;
     }
     unlock();
 
-    if (changed) {
+    if (total_changed) {
         save_config_to_nvs();
+    }
+    if (changed) {
         publish_status();
     }
 }
@@ -1693,7 +1810,6 @@ void MqttDashboard::increment_occupied() {
     unlock();
 
     if (changed) {
-        save_config_to_nvs();
         publish_status();
     }
 }
@@ -1708,7 +1824,303 @@ void MqttDashboard::decrement_occupied() {
     unlock();
 
     if (changed) {
-        save_config_to_nvs();
+        publish_status();
+    }
+}
+
+void MqttDashboard::set_last_latency_ms(uint32_t latency_ms) {
+    if (!lock()) return;
+    status_.last_latency_ms = latency_ms;
+    unlock();
+    publish_status();
+}
+
+void MqttDashboard::record_scan_result(bool ok) {
+    if (!lock()) return;
+    if (ok) {
+        ++status_.scan_ok;
+    } else {
+        ++status_.scan_err;
+    }
+    unlock();
+}
+
+void MqttDashboard::set_environment(float temp_c, float hum_pct, bool fire_alert, bool valid) {
+    bool changed = false;
+    if (!lock()) return;
+    const bool temp_diff = std::fabs(status_.temperature_c - temp_c) >= 0.3f;
+    const bool hum_diff = std::fabs(status_.humidity_pct - hum_pct) >= 1.0f;
+    if (status_.dht_valid != valid || status_.fire_alert != fire_alert || temp_diff || hum_diff) {
+        status_.temperature_c = temp_c;
+        status_.humidity_pct = hum_pct;
+        status_.fire_alert = fire_alert;
+        status_.dht_valid = valid;
+        changed = true;
+    }
+    unlock();
+
+    if (changed) {
+        publish_status();
+    }
+}
+
+uint8_t MqttDashboard::count_reservations_unlocked() const {
+    uint8_t count = 0;
+    for (const auto& r : reservations_) {
+        if (r.active) ++count;
+    }
+    return count;
+}
+
+bool MqttDashboard::verify_driver_pin_hash(const std::array<uint8_t, 4>& uid,
+                                           const char* pin_hash) const {
+    if (pin_hash == nullptr || pin_hash[0] == '\0') return false;
+    if (!lock()) return false;
+    bool matched = false;
+    bool registered = false;
+    for (const auto& card : cards_) {
+        if (card.active && card.uid == uid) {
+            registered = true;
+            matched = (card.pin_hash[0] != '\0' && std::strcmp(card.pin_hash.data(), pin_hash) == 0);
+            break;
+        }
+    }
+    const bool wl = status_.require_whitelist;
+    unlock();
+
+    if (registered) return matched;
+    if (!wl) {
+        char default_h[17]{};
+        compute_pin_hash(uid, "1234", default_h);
+        return std::strcmp(default_h, pin_hash) == 0;
+    }
+    return false;
+}
+
+void MqttDashboard::handle_reserve_command(const char* json) {
+    char action[16]{};
+    char uid_str[32]{};
+    char pin_hash[32]{};
+    if (!extract_json_string(json, "action", action, sizeof(action)) ||
+        !extract_json_string(json, "uid", uid_str, sizeof(uid_str))) {
+        return;
+    }
+    std::array<uint8_t, 4> uid{};
+    if (!parse_uid(uid_str, uid)) {
+        return;
+    }
+    extract_json_string(json, "pin_hash", pin_hash, sizeof(pin_hash));
+    if (!verify_command_auth(json) && !verify_driver_pin_hash(uid, pin_hash)) {
+        publish_event("CMD_UNAUTHORIZED", uid, "Tu choi dat cho (PIN khong hop le)");
+        return;
+    }
+
+    if (iequals(action, "reserve")) {
+        int ttl_s = static_cast<int>(DEFAULT_RESERVE_TTL_S);
+        extract_json_int(json, "ttl_s", &ttl_s);
+        if (ttl_s < 60) ttl_s = 60;
+        if (ttl_s > 3600) ttl_s = 3600;
+        if (reserve_slot(uid, ttl_s) == ESP_OK) {
+            publish_event("SLOT_RESERVED", uid, "Dat truoc 1 cho do qua Driver WebApp");
+        }
+    } else if (iequals(action, "cancel")) {
+        if (cancel_reservation(uid) == ESP_OK) {
+            publish_event("RESERVE_CANCELED", uid, "Huy dat cho truoc");
+        }
+    }
+}
+
+bool MqttDashboard::is_card_parked(const std::array<uint8_t, 4>& uid) const {
+    if (!lock()) return false;
+    bool found = false;
+    for (const auto& p : parked_) {
+        if (p.active && p.uid == uid) {
+            found = true;
+            break;
+        }
+    }
+    unlock();
+    return found;
+}
+
+bool MqttDashboard::mark_card_entered(const std::array<uint8_t, 4>& uid) {
+    if (!lock()) return false;
+    for (const auto& p : parked_) {
+        if (p.active && p.uid == uid) {
+            unlock();
+            return false;
+        }
+    }
+    for (auto& r : reservations_) {
+        if (r.active && r.uid == uid) {
+            r.active = false;
+            r.uid.fill(0);
+            r.expire_uptime_s = 0;
+        }
+    }
+    status_.reserved_slots = count_reservations_unlocked();
+
+    bool stored = false;
+    for (auto& p : parked_) {
+        if (!p.active) {
+            p.uid = uid;
+            p.entry_uptime_s = esp_timer_get_time() / 1000000LL;
+            p.active = true;
+            stored = true;
+            break;
+        }
+    }
+    if (stored && status_.occupied_slots < status_.total_slots) {
+        ++status_.occupied_slots;
+    }
+    unlock();
+
+    if (stored) {
+        publish_parked();
+        publish_status();
+    }
+    return stored;
+}
+
+bool MqttDashboard::mark_card_exited(const std::array<uint8_t, 4>& uid) {
+    if (!lock()) return false;
+    bool removed = false;
+    for (auto& p : parked_) {
+        if (p.active && p.uid == uid) {
+            p.active = false;
+            p.uid.fill(0);
+            p.entry_uptime_s = 0;
+            removed = true;
+            break;
+        }
+    }
+    if (removed && status_.occupied_slots > 0) {
+        --status_.occupied_slots;
+    }
+    unlock();
+
+    if (removed) {
+        publish_parked();
+        publish_status();
+    }
+    return removed;
+}
+
+void MqttDashboard::clear_parked_cards() {
+    if (!lock()) return;
+    for (auto& p : parked_) {
+        p.active = false;
+        p.uid.fill(0);
+        p.entry_uptime_s = 0;
+    }
+    unlock();
+    publish_parked();
+}
+
+size_t MqttDashboard::parked_count() const {
+    if (!lock()) return 0;
+    size_t count = 0;
+    for (const auto& p : parked_) {
+        if (p.active) ++count;
+    }
+    unlock();
+    return count;
+}
+
+esp_err_t MqttDashboard::reserve_slot(const std::array<uint8_t, 4>& uid, int64_t duration_s) {
+    if (!lock()) return ESP_ERR_TIMEOUT;
+    for (const auto& p : parked_) {
+        if (p.active && p.uid == uid) {
+            unlock();
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+    const int64_t now_s = esp_timer_get_time() / 1000000LL;
+    for (auto& r : reservations_) {
+        if (r.active && r.uid == uid) {
+            r.expire_uptime_s = now_s + duration_s;
+            unlock();
+            publish_parked();
+            publish_status();
+            return ESP_OK;
+        }
+    }
+    const uint8_t used = status_.occupied_slots + count_reservations_unlocked();
+    if (used >= status_.total_slots) {
+        unlock();
+        return ESP_ERR_NO_MEM;
+    }
+    for (auto& r : reservations_) {
+        if (!r.active) {
+            r.uid = uid;
+            r.expire_uptime_s = now_s + duration_s;
+            r.active = true;
+            status_.reserved_slots = count_reservations_unlocked();
+            unlock();
+            publish_parked();
+            publish_status();
+            return ESP_OK;
+        }
+    }
+    unlock();
+    return ESP_ERR_NO_MEM;
+}
+
+esp_err_t MqttDashboard::cancel_reservation(const std::array<uint8_t, 4>& uid) {
+    if (!lock()) return ESP_ERR_TIMEOUT;
+    bool found = false;
+    for (auto& r : reservations_) {
+        if (r.active && r.uid == uid) {
+            r.active = false;
+            r.uid.fill(0);
+            r.expire_uptime_s = 0;
+            found = true;
+            break;
+        }
+    }
+    if (found) {
+        status_.reserved_slots = count_reservations_unlocked();
+    }
+    unlock();
+    if (found) {
+        publish_parked();
+        publish_status();
+        return ESP_OK;
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
+bool MqttDashboard::has_reservation(const std::array<uint8_t, 4>& uid) const {
+    if (!lock()) return false;
+    bool found = false;
+    for (const auto& r : reservations_) {
+        if (r.active && r.uid == uid) {
+            found = true;
+            break;
+        }
+    }
+    unlock();
+    return found;
+}
+
+void MqttDashboard::expire_stale_reservations() {
+    const int64_t now_s = esp_timer_get_time() / 1000000LL;
+    bool changed = false;
+    if (!lock()) return;
+    for (auto& r : reservations_) {
+        if (r.active && now_s >= r.expire_uptime_s) {
+            r.active = false;
+            r.uid.fill(0);
+            r.expire_uptime_s = 0;
+            changed = true;
+        }
+    }
+    if (changed) {
+        status_.reserved_slots = count_reservations_unlocked();
+    }
+    unlock();
+    if (changed) {
+        publish_parked();
         publish_status();
     }
 }
@@ -1752,6 +2164,7 @@ ParkingStatus MqttDashboard::get_status() const {
     ParkingStatus copy{};
     if (!lock()) return copy;
     copy = status_;
+    copy.reserved_slots = count_reservations_unlocked();
     unlock();
     return copy;
 }
@@ -1767,19 +2180,26 @@ esp_err_t MqttDashboard::publish_status() {
     escape_json_string(st.gate_state.data(), gate_esc, sizeof(gate_esc));
     escape_json_string(st.last_uid.data(), uid_esc, sizeof(uid_esc));
 
-    const uint8_t free_slots =
-        (st.total_slots >= st.occupied_slots) ? (st.total_slots - st.occupied_slots) : 0;
+    const uint8_t used = st.occupied_slots + st.reserved_slots;
+    const uint8_t free_slots = (st.total_slots >= used) ? (st.total_slots - used) : 0;
     const long long uptime_s = static_cast<long long>(esp_timer_get_time() / 1000000LL);
+    const uint32_t total_scans = st.scan_ok + st.scan_err;
+    const float err_pct = (total_scans > 0)
+                              ? (100.0f * static_cast<float>(st.scan_err) / static_cast<float>(total_scans))
+                              : 0.0f;
 
-    char payload[512]{};
+    char payload[768]{};
     const int len = std::snprintf(
         payload,
         sizeof(payload),
         "{\"barrier_open\":%s,\"gate_state\":\"%s\",\"gate_mode\":\"%s\","
         "\"ir_before\":%s,\"ir_after\":%s,\"relay1_on\":%s,\"relay2_on\":%s,"
-        "\"total_slots\":%u,\"occupied_slots\":%u,\"free_slots\":%u,"
+        "\"total_slots\":%u,\"occupied_slots\":%u,\"reserved_slots\":%u,\"free_slots\":%u,"
         "\"require_whitelist\":%s,\"auth_required\":%s,\"close_delay_ms\":%u,\"no_pass_timeout_ms\":%u,"
-        "\"broker_index\":%u,\"offline_queue\":%u,\"last_uid\":\"%s\",\"uptime_s\":%lld}",
+        "\"broker_index\":%u,\"offline_queue\":%u,\"last_uid\":\"%s\",\"uptime_s\":%lld,"
+        "\"last_latency_ms\":%" PRIu32 ",\"scan_ok\":%" PRIu32 ",\"scan_err\":%" PRIu32
+        ",\"scan_err_pct\":%.2f,\"dht_valid\":%s,\"temp_c\":%.1f,\"hum_pct\":%.1f,"
+        "\"fire_alert\":%s,\"tls\":%s,\"hmac\":%s}",
         st.barrier_open ? "true" : "false",
         gate_esc,
         gate_mode_to_str(st.gate_mode),
@@ -1789,6 +2209,7 @@ esp_err_t MqttDashboard::publish_status() {
         st.relay2_on ? "true" : "false",
         static_cast<unsigned>(st.total_slots),
         static_cast<unsigned>(st.occupied_slots),
+        static_cast<unsigned>(st.reserved_slots),
         static_cast<unsigned>(free_slots),
         st.require_whitelist ? "true" : "false",
         st.auth_required ? "true" : "false",
@@ -1797,7 +2218,17 @@ esp_err_t MqttDashboard::publish_status() {
         static_cast<unsigned>(st.active_broker_index),
         static_cast<unsigned>(st.offline_queue_count),
         uid_esc,
-        uptime_s);
+        uptime_s,
+        st.last_latency_ms,
+        st.scan_ok,
+        st.scan_err,
+        static_cast<double>(err_pct),
+        st.dht_valid ? "true" : "false",
+        static_cast<double>(st.temperature_c),
+        static_cast<double>(st.humidity_pct),
+        st.fire_alert ? "true" : "false",
+        st.tls_enabled ? "true" : "false",
+        st.hmac_enabled ? "true" : "false");
 
     const int msg_id = esp_mqtt_client_publish(mqtt_client_,
                                                topic_status_.data(),
@@ -1823,15 +2254,19 @@ esp_err_t MqttDashboard::publish_event(const char* event, const char* uid, const
     escape_json_string((uid != nullptr && uid[0] != '\0') ? uid : "---", uid_esc, sizeof(uid_esc));
     escape_json_string((note != nullptr) ? note : "", note_esc, sizeof(note_esc));
 
-    char payload[256]{};
+    char tag[17]{};
+    compute_event_tag(cfg_.hmac_secret, uptime_s, evt_esc, uid_esc, tag);
+
+    char payload[320]{};
     const int len = std::snprintf(
         payload,
         sizeof(payload),
-        "{\"uptime_s\":%lld,\"event\":\"%s\",\"uid\":\"%s\",\"note\":\"%s\"}",
+        "{\"uptime_s\":%lld,\"event\":\"%s\",\"uid\":\"%s\",\"note\":\"%s\",\"hmac\":\"%s\"}",
         static_cast<long long>(uptime_s),
         evt_esc,
         uid_esc,
-        note_esc);
+        note_esc,
+        tag);
 
     const int msg_id = esp_mqtt_client_publish(mqtt_client_,
                                                topic_event_.data(),
@@ -1873,13 +2308,14 @@ esp_err_t MqttDashboard::publish_cards() {
             format_uid(card.uid, uid_buf, sizeof(uid_buf));
             escape_json_string(card.label.data(), label_esc, sizeof(label_esc));
 
-            char item[128]{};
+            char item[180]{};
             std::snprintf(item,
                           sizeof(item),
-                          "%s{\"uid\":\"%s\",\"label\":\"%s\"}",
+                          "%s{\"uid\":\"%s\",\"label\":\"%s\",\"pin_hash\":\"%s\"}",
                           first ? "" : ",",
                           uid_buf,
-                          label_esc);
+                          label_esc,
+                          card.pin_hash.data());
             json += item;
             first = false;
         }
@@ -1896,12 +2332,73 @@ esp_err_t MqttDashboard::publish_cards() {
     return (msg_id >= 0) ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t MqttDashboard::add_card(const std::array<uint8_t, 4>& uid, const char* label) {
+esp_err_t MqttDashboard::publish_parked() {
+    if (!is_mqtt_connected() || mqtt_client_ == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    std::string json;
+    json.reserve(512);
+    json += "{\"parked\":[";
+
+    if (lock()) {
+        bool first = true;
+        for (const auto& p : parked_) {
+            if (!p.active) continue;
+            char uid_buf[20]{};
+            format_uid(p.uid, uid_buf, sizeof(uid_buf));
+            char item[96]{};
+            std::snprintf(item,
+                          sizeof(item),
+                          "%s{\"uid\":\"%s\",\"entry_uptime_s\":%lld}",
+                          first ? "" : ",",
+                          uid_buf,
+                          static_cast<long long>(p.entry_uptime_s));
+            json += item;
+            first = false;
+        }
+
+        json += "],\"reservations\":[";
+        first = true;
+        for (const auto& r : reservations_) {
+            if (!r.active) continue;
+            char uid_buf[20]{};
+            format_uid(r.uid, uid_buf, sizeof(uid_buf));
+            char item[96]{};
+            std::snprintf(item,
+                          sizeof(item),
+                          "%s{\"uid\":\"%s\",\"expire_uptime_s\":%lld}",
+                          first ? "" : ",",
+                          uid_buf,
+                          static_cast<long long>(r.expire_uptime_s));
+            json += item;
+            first = false;
+        }
+        unlock();
+    }
+
+    json += "]}";
+    const int msg_id = esp_mqtt_client_publish(mqtt_client_,
+                                               topic_parked_.data(),
+                                               json.c_str(),
+                                               static_cast<int>(json.size()),
+                                               1,
+                                               1);
+    return (msg_id >= 0) ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t MqttDashboard::add_card(const std::array<uint8_t, 4>& uid,
+                                  const char* label,
+                                  const char* pin) {
     if (!lock()) return ESP_ERR_TIMEOUT;
+
+    char pin_h[17]{};
+    compute_pin_hash(uid, pin, pin_h);
 
     for (auto& card : cards_) {
         if (card.active && card.uid == uid) {
             copy_str(card.label.data(), card.label.size(), (label != nullptr) ? label : "");
+            copy_str(card.pin_hash.data(), card.pin_hash.size(), pin_h);
             unlock();
             save_cards_to_nvs();
             return ESP_OK;
@@ -1912,6 +2409,7 @@ esp_err_t MqttDashboard::add_card(const std::array<uint8_t, 4>& uid, const char*
         if (!card.active) {
             card.uid = uid;
             copy_str(card.label.data(), card.label.size(), (label != nullptr) ? label : "");
+            copy_str(card.pin_hash.data(), card.pin_hash.size(), pin_h);
             card.active = true;
             unlock();
             save_cards_to_nvs();

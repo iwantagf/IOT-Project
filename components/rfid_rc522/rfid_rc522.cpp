@@ -217,8 +217,8 @@ esp_err_t RC522::transceive(const uint8_t* send_data, size_t send_len, uint8_t* 
         return err;
     }
 
-    constexpr uint32_t TIMEOUT_US = 25000;
-    const uint32_t start_us = esp_timer_get_time();
+    constexpr int64_t TIMEOUT_US = 25000;
+    const int64_t start_us = esp_timer_get_time();
     uint8_t irq = 0;
 
     while (true) {

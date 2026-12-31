@@ -1085,6 +1085,14 @@ tbody tr:hover {
       </button>
 
       <div class="kicker sb-section-title" style="margin-top:8px">SYSTEM</div>
+      <a class="nav-item" href="guard.html" style="text-decoration:none">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span class="nav-label">GUARD CONSOLE</span>
+      </a>
+      <a class="nav-item" href="user.html" style="text-decoration:none">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <span class="nav-label">USER WEBAPP</span>
+      </a>
       <button class="nav-item" onclick="toggleBrokerDrawer()">
         <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06-2 2-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21h-2.8v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06-2-2 .06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3v-2.8h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06 2-2 .06.06a1.65 1.65 0 0 0 1.82.33H8.6a1.65 1.65 0 0 0 1-1.51V3h2.8v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06 2 2-.06.06a1.65 1.65 0 0 0-.33 1.82v.4a1.65 1.65 0 0 0 1.51 1H21v2.8h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span class="nav-label">LAN BROKER</span>
@@ -1171,6 +1179,36 @@ tbody tr:hover {
     <div id="globalErrorBar" class="state-error hidden" style="border-left:none;border-right:none;border-top:none">
       <span class="mono" id="globalErrorMsg">▲ ERROR: BROKER_DISCONNECTED</span>
       <button class="btn btn-err" onclick="connectMqtt()">[RETRY]</button>
+    </div>
+
+    <!-- EMERGENCY FIRE ALERT BAR (DHT22) -->
+    <div id="fireAlertBar" class="state-error hidden" style="border-left:none;border-right:none;border-top:none;background:var(--err);color:#FFFFFF">
+      <span class="mono">▲ EMERGENCY FIRE ALERT (DHT22) — BARRIER AUTO-OPENED</span>
+      <span class="mono" id="fireAlertTemp">--°C</span>
+    </div>
+
+    <!-- NFR HEALTH TELEMETRY BAR -->
+    <div id="nfrStrip" class="mono" style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-bottom:1px solid var(--border);background:var(--surface);font-size:11px">
+      <div style="padding:7px 14px;border-right:1px solid var(--border);display:flex;justify-content:space-between;gap:6px">
+        <span class="kicker">LATENCY</span>
+        <span id="nfrLatency">-- ms</span>
+      </div>
+      <div style="padding:7px 14px;border-right:1px solid var(--border);display:flex;justify-content:space-between;gap:6px">
+        <span class="kicker">RFID ERR</span>
+        <span id="nfrErrPct">0.00%</span>
+      </div>
+      <div style="padding:7px 14px;border-right:1px solid var(--border);display:flex;justify-content:space-between;gap:6px">
+        <span class="kicker">NVS QUEUE</span>
+        <span id="nfrOffline">0</span>
+      </div>
+      <div style="padding:7px 14px;border-right:1px solid var(--border);display:flex;justify-content:space-between;gap:6px">
+        <span class="kicker">DHT22</span>
+        <span id="nfrDht">--°C / --%</span>
+      </div>
+      <div style="padding:7px 14px;display:flex;justify-content:space-between;gap:6px">
+        <span class="kicker">SECURITY</span>
+        <span id="nfrSec">SHA-256+HMAC</span>
+      </div>
     </div>
 
     <!-- 12-COLUMN OPERATIONAL GRID -->
@@ -1382,9 +1420,10 @@ tbody tr:hover {
               <button class="btn btn-ghost" style="height:24px;padding:0 6px" onclick="copyLastUid()">USE LAST UID</button>
             </div>
 
-            <div class="wl-form">
+            <div class="wl-form" style="grid-template-columns:1.1fr 0.9fr 0.65fr auto">
               <input id="inUid" class="input" type="text" placeholder="AA:BB:CC:DD">
               <input id="inLabel" class="input" type="text" placeholder="LABEL / PLATE">
+              <input id="inPin" class="input" type="text" placeholder="PIN (1234)">
               <button class="btn btn-primary" onclick="addCard()">ADD</button>
             </div>
 
@@ -2247,6 +2286,34 @@ function renderStatus(d, fromCache) {
   document.getElementById('wlToggleTxt').textContent = whitelistRequired ? 'ENABLED' : 'OFF';
 
   // Append telemetry sample
+  // NFR Telemetry Strip & DHT22 Fire Alert
+  const lat = Number(d.last_latency_ms || 0);
+  const latEl = document.getElementById('nfrLatency');
+  if (latEl) { latEl.textContent = `${lat} ms`; latEl.style.color = lat > 2000 ? 'var(--err)' : 'var(--ok)'; }
+  const errPct = Number(d.scan_err_pct || 0);
+  const errEl = document.getElementById('nfrErrPct');
+  if (errEl) { errEl.textContent = `${errPct.toFixed(2)}%`; errEl.style.color = errPct >= 1.0 ? 'var(--err)' : 'var(--ok)'; }
+  const offQ = Number(d.offline_queue || 0);
+  const offEl = document.getElementById('nfrOffline');
+  if (offEl) { offEl.textContent = offQ > 0 ? `${offQ} PENDING` : '0 SYNCED'; offEl.style.color = offQ > 0 ? 'var(--warn)' : 'var(--ok)'; }
+  const dhtEl = document.getElementById('nfrDht');
+  const fireBar = document.getElementById('fireAlertBar');
+  if (dhtEl) {
+    if (d.dht_valid) {
+      dhtEl.textContent = `${Number(d.temp_c).toFixed(1)}°C / ${Number(d.hum_pct).toFixed(0)}%`;
+      dhtEl.style.color = d.fire_alert ? 'var(--err)' : 'var(--text)';
+    } else {
+      dhtEl.textContent = 'OFFLINE';
+      dhtEl.style.color = 'var(--muted)';
+    }
+  }
+  if (fireBar) {
+    fireBar.classList.toggle('hidden', !d.fire_alert);
+    if (d.fire_alert) document.getElementById('fireAlertTemp').textContent = `${Number(d.temp_c || 0).toFixed(1)}°C`;
+  }
+  const secEl = document.getElementById('nfrSec');
+  if (secEl) secEl.textContent = d.tls ? 'TLS+SHA256' : (d.hmac ? 'SHA256+HMAC' : 'SHA256');
+
   telemetryPoints.push({ ts: Date.now(), occ, total, open: isOpen ? 1 : 0 });
   if (telemetryPoints.length > 240) telemetryPoints.shift();
   renderChart();
@@ -2562,14 +2629,16 @@ function toggleWhitelist() {
 function addCard() {
   const uid = document.getElementById('inUid').value.trim();
   const label = document.getElementById('inLabel').value.trim();
+  const pin = (document.getElementById('inPin').value || '').trim() || '1234';
   if (!uid) {
     showCardsError('UID_REQUIRED');
     return;
   }
   clearCardsError();
-  if (publishCmd('cmd/cards', { action: 'add', uid, label })) {
+  if (publishCmd('cmd/cards', { action: 'add', uid, label, pin })) {
     document.getElementById('inUid').value = '';
     document.getElementById('inLabel').value = '';
+    document.getElementById('inPin').value = '';
     toast('TX // ADD CARD ' + uid);
   }
 }
