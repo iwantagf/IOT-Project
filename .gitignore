@@ -16,3 +16,10 @@ dependencies.lock
 *.swp
 *~
 .DS_Store
+
+# Demo / exported videos
+*.mp4
+*.mov
+*.mkv
+*.avi
+
