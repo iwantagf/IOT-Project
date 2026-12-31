@@ -1,7 +1,7 @@
 ```mermaid
 flowchart LR
     subgraph BTNS["2 Nút nhấn cứng cho Người trông xe (Active-LOW)"]
-        B1["Nút 1: MỞ / ĐÓNG BARIE<br/>(Điều khiển trực tiếp khi lỗi)"]
+        B1["Nút 1: MỞ / ĐÓNG BARIE + HỌC THẺ<br/>(Bấm ngắn: Mở/Đóng cổng<br/>Giữ nút + dí thẻ 5s: Tự thêm vào Whitelist NVS)"]
         B2["Nút 2: CHỈNH CHỖ TRỐNG (RAM)<br/>(Bấm ngắn: +1 chỗ trống / Giữ 1.5s: Reset 0 xe)"]
         BG["Chung chân GND"]
     end

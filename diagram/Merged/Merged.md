@@ -13,14 +13,13 @@ flowchart LR
     subgraph ESP32["ESP32 DevKit V1 (30-pin)"]
         direction TB
         P_LEFT["Hàng TRÁI:<br/>D34, D35, D32, D33<br/>D25, D26, D27"]
-        P_RIGHT["Hàng PHẢI:<br/>D23, D22, D21, D19, D18<br/>D5, TX2(17), RX2(16), D4"]
+        P_RIGHT["Hàng PHẢI:<br/>D23, D22, D21, D19, D18<br/>D5, TX2(17), D4"]
         P_PWR["Nguồn:<br/>3V3 | GND"]
     end
 
     subgraph RIGHT["Khối đấu hàng PHẢI"]
         RC522["RFID RC522<br/>(SPI2 / VSPI)"]
         OLED["OLED SSD1306 0.96 inch<br/>(I2C - 0x3C)"]
-        BUZ["Buzzer<br/>(Dự phòng)"]
         BTN2["Nút 2 - Bảo vệ<br/>(Trả chỗ / Giữ 1.5s Reset RAM)"]
     end
 
@@ -40,7 +39,6 @@ flowchart LR
 
     P_RIGHT <-->|"MOSI:23 | MISO:19 | SCK:18<br/>CS:5 | RST:17(TX2)"| RC522
     P_RIGHT <-->|"SDA:21 | SCL:22"| OLED
-    P_RIGHT -->|"RX2 (GPIO16)"| BUZ
     BTN2 -->|"D4 (Pull-up nội)"| P_RIGHT
 
     P_PWR ---|"3V3"| RAIL33

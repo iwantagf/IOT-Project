@@ -40,6 +40,8 @@ constexpr float FIRE_TEMP_THRESHOLD_C = 50.0f;
 constexpr uint32_t IR_DEBOUNCE_MS = 50;
 constexpr int64_t BTN_DEBOUNCE_MS = 50;
 constexpr int64_t BTN_LONG_PRESS_MS = 1500;
+constexpr int64_t ENROLL_HOLD_MS = 5000;          // Giữ nút + dí thẻ đủ 5s để thêm vào Whitelist
+constexpr int64_t ENROLL_CARD_GRACE_MS = 450;     // Cho phép rung tay hụt 1-2 nhịp đọc RC522
 constexpr int64_t DHT_POLL_INTERVAL_MS = 3000;
 constexpr int64_t RESERVE_CHECK_INTERVAL_MS = 5000;
 constexpr int64_t LOCKOUT_DURATION_MS = 10000;
@@ -92,6 +94,9 @@ struct GuardButton {
         cfg.intr_type = GPIO_INTR_DISABLE;
         return gpio_config(&cfg);
     }
+
+    bool is_pressed() const { return stable_pressed; }
+    void suppress_release() { long_fired = true; }
 
     Event poll(int64_t now_ms) {
         const bool raw = (gpio_get_level(pin) == 0);
@@ -221,6 +226,41 @@ void show_fire_screen(LCDI2C& oled, float temp_c) {
     oled.print_line(2, "BARRIER: OPEN");
     oled.print_line(4, "EVACUATE NOW!");
     oled.print_line(6, temp_buf);
+}
+
+void show_enroll_prompt(LCDI2C& oled) {
+    oled.print_line(0, "ENROLL WHITELIST");
+    oled.print_line(2, "TAP & HOLD CARD");
+    oled.print_line(4, "HOLD FOR 5 SEC...");
+    oled.print_line(6, "RELEASE TO EXIT");
+}
+
+void show_enroll_progress(LCDI2C& oled,
+                          const std::array<uint8_t, 4>& uid,
+                          int64_t elapsed_ms) {
+    char uid_buf[22];
+    char prog_buf[22];
+    std::snprintf(uid_buf, sizeof(uid_buf), "UID: %02X:%02X:%02X:%02X",
+                  uid[0], uid[1], uid[2], uid[3]);
+    const float sec = static_cast<float>(elapsed_ms) / 1000.0f;
+    std::snprintf(prog_buf, sizeof(prog_buf), "HOLD: %.1f / 5.0s", static_cast<double>(sec));
+
+    oled.print_line(0, "ENROLL WHITELIST");
+    oled.print_line(2, "KEEP HOLDING...");
+    oled.print_line(4, uid_buf);
+    oled.print_line(6, prog_buf);
+}
+
+void show_enroll_done(LCDI2C& oled,
+                      const std::array<uint8_t, 4>& uid,
+                      bool ok) {
+    char uid_buf[22];
+    std::snprintf(uid_buf, sizeof(uid_buf), "UID: %02X:%02X:%02X:%02X",
+                  uid[0], uid[1], uid[2], uid[3]);
+    oled.print_line(0, ok ? "ENROLL SUCCESS!" : "ENROLL FAILED!");
+    oled.print_line(2, ok ? "ADDED WHITELIST" : "LIST FULL / ERR");
+    oled.print_line(4, uid_buf);
+    oled.print_line(6, ok ? "PIN: 1234 (NVS)" : "RELEASE BUTTON");
 }
 
 void signal_relay_pattern(RelayCtrl& alert_relay, int pulses, uint32_t on_ms, uint32_t off_ms) {
@@ -434,6 +474,15 @@ extern "C" void app_main(void) {
     int64_t last_dht_poll_ms = 0;
     int64_t last_reserve_check_ms = 0;
 
+    // Trạng thái học thẻ nhanh (giữ BTN_GATE + dí thẻ 5s -> tự thêm vào Whitelist NVS)
+    bool enroll_screen_shown = false;
+    bool enroll_active = false;
+    bool enroll_done = false;
+    std::array<uint8_t, 4> enroll_uid{};
+    int64_t enroll_start_ms = 0;
+    int64_t enroll_last_seen_ms = 0;
+    int64_t enroll_last_draw_ms = 0;
+
     // Nếu trước khi mất điện đang ở chế độ HOLD_OPEN -> mở lại barie ngay
     if (init_st.gate_mode == GateOperatingMode::HOLD_OPEN) {
         if (barrier.open() == ESP_OK) {
@@ -476,10 +525,91 @@ extern "C" void app_main(void) {
         const bool mqtt_online = dashboard.is_mqtt_connected();
 
         // Nút nhấn cứng trực tiếp cho người trông xe (hoạt động cả khi mất mạng/server sập)
+        bool hw_enrolling_hold = false;
         if (state != GateState::FIRE_EMERGENCY) {
             const auto gate_evt = btn_gate.poll(now_ms);
-            if (gate_evt == GuardButton::Event::SHORT_PRESS ||
-                gate_evt == GuardButton::Event::LONG_PRESS) {
+
+            // 1. Giữ nút BTN_GATE (GPIO33) + dí thẻ RFID đủ 5s -> tự thêm thẻ vào Whitelist (NVS)
+            if (state == GateState::IDLE && btn_gate.is_pressed()) {
+                hw_enrolling_hold = true;
+
+                if (gate_evt == GuardButton::Event::LONG_PRESS && !enroll_active && !enroll_done) {
+                    enroll_screen_shown = true;
+                    show_enroll_prompt(oled);
+                    ESP_LOGI(TAG, "ENROLL MODE: Hold RFID card for 5s to add to whitelist...");
+                }
+
+                if (!enroll_done && (now_ms - last_rfid_poll_ms) >= RFID_POLL_INTERVAL_MS) {
+                    last_rfid_poll_ms = now_ms;
+                    std::array<uint8_t, 4> uid{};
+                    const esp_err_t rerr = rfid.read_uid(uid);
+
+                    if (rerr == ESP_OK) {
+                        btn_gate.suppress_release();
+                        enroll_screen_shown = true;
+                        if (!enroll_active || uid != enroll_uid) {
+                            enroll_active = true;
+                            enroll_uid = uid;
+                            enroll_start_ms = now_ms;
+                            enroll_last_seen_ms = now_ms;
+                            enroll_last_draw_ms = 0;
+                            ESP_LOGI(TAG, "ENROLL: Detected card %02X:%02X:%02X:%02X, hold 5s...",
+                                     uid[0], uid[1], uid[2], uid[3]);
+                        } else {
+                            enroll_last_seen_ms = now_ms;
+                        }
+                    }
+
+                    if (enroll_active) {
+                        if ((now_ms - enroll_last_seen_ms) > ENROLL_CARD_GRACE_MS) {
+                            ESP_LOGW(TAG, "ENROLL: Card removed before 5s -> canceled");
+                            enroll_active = false;
+                            show_enroll_prompt(oled);
+                        } else {
+                            const int64_t elapsed_ms = now_ms - enroll_start_ms;
+                            if (elapsed_ms >= ENROLL_HOLD_MS) {
+                                enroll_done = true;
+                                enroll_active = false;
+                                const esp_err_t add_err = dashboard.add_card(enroll_uid, "HW_CARD", "1234");
+                                const bool ok = (add_err == ESP_OK);
+                                show_enroll_done(oled, enroll_uid, ok);
+                                if (ok) {
+                                    ESP_LOGI(TAG, "ENROLL SUCCESS -> Added %02X:%02X:%02X:%02X to Whitelist (NVS)",
+                                             enroll_uid[0], enroll_uid[1], enroll_uid[2], enroll_uid[3]);
+                                    dashboard.set_last_uid(enroll_uid);
+                                    dashboard.publish_cards();
+                                    dashboard.publish_event("CARD_ENROLLED_HW",
+                                                            enroll_uid,
+                                                            "Tu dong them vao Whitelist (giu nut + the 5s)");
+                                    alert_relay.pulse(180);
+                                    cooldown_uid = enroll_uid;
+                                    cooldown_until_ms = (esp_timer_get_time() / 1000) + 2500;
+                                } else {
+                                    ESP_LOGE(TAG, "ENROLL FAILED: %s", esp_err_to_name(add_err));
+                                }
+                            } else if ((now_ms - enroll_last_draw_ms) >= 250) {
+                                enroll_last_draw_ms = now_ms;
+                                show_enroll_progress(oled, enroll_uid, elapsed_ms);
+                            }
+                        }
+                    }
+                }
+            } else if (!btn_gate.is_pressed() && (enroll_screen_shown || enroll_active || enroll_done)) {
+                // Đã thả nút sau khi thoát / hoàn tất chế độ học thẻ -> vẽ lại màn hình chờ
+                enroll_screen_shown = false;
+                enroll_active = false;
+                enroll_done = false;
+                const ParkingStatus st_idle = dashboard.get_status();
+                const uint8_t used_idle = st_idle.occupied_slots + st_idle.reserved_slots;
+                const uint8_t free_idle = (st_idle.total_slots >= used_idle)
+                                              ? (st_idle.total_slots - used_idle)
+                                              : 0;
+                show_idle_screen(oled, before_car, after_car, free_idle,
+                                 st_idle.total_slots, st_idle.gate_mode, mqtt_online);
+            }
+
+            // 2. Bấm ngắn nút BTN_GATE (< 1.5s, không dí thẻ) -> Mở / Đóng barie thủ công ngay
+            if (gate_evt == GuardButton::Event::SHORT_PRESS) {
                 if (!barrier.is_open()) {
                     ESP_LOGI(TAG, "GUARD HW BUTTON -> OPEN BARRIER");
                     last_uid.fill(0);
@@ -806,7 +936,8 @@ extern "C" void app_main(void) {
                     break;
                 }
 
-                if (now_ms < lockout_until_ms) {
+                // Đang giữ nút cứng để học thẻ vào Whitelist -> tạm dừng quẹt mở cổng
+                if (hw_enrolling_hold || now_ms < lockout_until_ms) {
                     break;
                 }
 
