@@ -17,15 +17,19 @@ flowchart LR
         WDT["Task Watchdog (24/7)<br/>Auto-Recovery"]
     end
 
-    subgraph BROKER["LAN MQTT Broker (Mosquitto)"]
-        TCP["TCP Port 1883<br/>(MQTT / MQTTS TLS)"]
-        WS["WebSocket Port 9001<br/>(Browser Realtime)"]
+    subgraph BROKER["LAN MQTT Broker (Mosquitto Auth + ACL)"]
+        TCP["TCP Port 1883<br/>allow_anonymous=false • 4 Role Accounts"]
+        WS["WebSocket Port 9001<br/>ACL per Topic (admin / guard / user)"]
+    end
+
+    subgraph BACKEND["RBAC Auth & Web Server (app.py — Port 8000)"]
+        API["HttpOnly Cookie / Bearer RBAC<br/>401 / 403 Enforcement & Scoped MQTT Creds"]
     end
 
     subgraph CLIENTS["Portal Chọn Role (index.html — HTTP Port 8000)"]
-        ADMIN["Admin Ops Console (admin.html)<br/>Kỹ thuật: NFR Telemetry, MQTT Stream, Relay, Whitelist"]
-        GUARD["Bảng Bảo vệ (guard.html)<br/>Tối giản: Số chỗ trống, Tính tiền thu, Nút Mở/Đóng khi lỗi"]
-        USER["Driver WebApp (user.html)<br/>Khách gửi xe / Vãng lai: Nhập UID thẻ (không cần mật khẩu), Xem phí & Đặt chỗ"]
+        ADMIN["Admin Ops Console (admin.html)<br/>Bắt buộc đăng nhập Admin: Telemetry, Logs, Relay, Whitelist"]
+        GUARD["Bảng Bảo vệ (guard.html)<br/>Bắt buộc đăng nhập Guard: Chỗ trống, Thu tiền, Nút Mở/Đóng"]
+        USER["Khách gửi xe (user.html)<br/>Chỉ nhập UID thẻ (không mật khẩu): Chỉ 4 chỉ số (Nhiệt độ, Độ ẩm, Giờ đỗ, Phí)"]
     end
 
     RFID --> RAM
@@ -35,11 +39,15 @@ flowchart LR
     DHT -->|"Fire >= 50°C: Auto-Open"| SERVO
     WDT -.->|"Monitor"| EDGE
 
-    EDGE <-->|"HMAC-SHA256 + LWT<br/>Auto-Sync NVS Offline"| TCP
+    EDGE <-->|"Account: esp32<br/>HMAC-SHA256 + LWT + NVS"| TCP
     TCP <--> WS
-    WS <--> ADMIN
-    WS <--> GUARD
-    WS <--> USER
+    TCP <--> API
+    API <--> ADMIN
+    API <--> GUARD
+    API <--> USER
+    WS <-->|"ACL: admin"| ADMIN
+    WS <-->|"ACL: guard"| GUARD
+    WS <-->|"ACL: user (env + own uid)"| USER
 ```
 
 ## 2. State Machine điều khiển Barie & Khẩn cấp cháy

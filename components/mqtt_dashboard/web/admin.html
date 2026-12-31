@@ -1048,6 +1048,32 @@ tbody tr:hover {
 </head>
 <body>
 
+<!-- AUTH GATE (MOUNTED ALONE WHEN UNAUTHENTICATED — ZERO ADMIN DOM/MQTT BEHIND IT) -->
+<main id="adminLoginGate" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg)">
+  <section style="width:100%;max-width:400px;border:1px solid var(--border);background:var(--surface)">
+    <div style="padding:16px 18px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between">
+      <div class="brand-mark">
+        <span class="brand-sq"></span>
+        <span class="brand-name mono">PARKING_OPS // ADMIN</span>
+      </div>
+      <a class="btn" href="index.html" style="height:26px;text-decoration:none">PORTAL</a>
+    </div>
+    <form onsubmit="submitAdminGateLogin(event)" style="padding:18px;display:flex;flex-direction:column;gap:12px">
+      <div class="kicker">ĐĂNG NHẬP QUẢN TRỊ VIÊN (RBAC)</div>
+      <div id="gateAuthError" class="state-error hidden">
+        <span class="mono" id="gateAuthErrorMsg">▲ AUTH_FAILED</span>
+      </div>
+      <input id="gateAdminUser" class="input" type="text" placeholder="Tên đăng nhập Admin" autocomplete="username" required>
+      <input id="gateAdminPass" class="input" type="password" placeholder="Mật khẩu Admin" autocomplete="current-password" required>
+      <button id="gateLoginBtn" type="submit" class="btn btn-primary" style="height:36px;width:100%">ĐĂNG NHẬP ADMIN</button>
+    </form>
+  </section>
+</main>
+
+<!-- PROTECTED ADMIN SHELL MOUNT POINT (EMPTY UNTIL SERVER AUTH SUCCEEDS) -->
+<div id="adminMount"></div>
+
+<template id="adminAppTemplate">
 <div class="shell">
   <!-- LEFT SIDEBAR (240px / 56px rail) -->
   <aside id="sidebar" class="sidebar" aria-label="Primary Navigation">
@@ -1154,8 +1180,12 @@ tbody tr:hover {
         </div>
 
         <button class="btn" style="margin-left:-1px" id="authHeaderBtn" onclick="openAuthModal()" title="Admin Authentication (SHA-256)">
-          <span id="authDot" class="dot warn"></span>
-          <span id="authBtnTxt">VIEW ONLY</span>
+          <span id="authDot" class="dot ok"></span>
+          <span id="authBtnTxt">ADMIN: ON</span>
+        </button>
+
+        <button class="btn btn-err" style="margin-left:-1px" onclick="logoutAdmin()" title="Đăng xuất &amp; khóa phiên">
+          <span>LOGOUT</span>
         </button>
 
         <button class="btn" style="margin-left:-1px" onclick="toggleBrokerDrawer()" title="Configure LAN MQTT Broker">
@@ -1612,6 +1642,7 @@ tbody tr:hover {
     <div id="cmdList" class="cmd-list mono"></div>
   </div>
 </div>
+</template>
 
 <!-- INLINE FLAT TOAST -->
 <div id="toast" class="toast mono"></div>
@@ -1634,6 +1665,10 @@ let lastStatusRxMs = 0;
 let adminAuthed = false;
 let adminUserHash = '';
 let adminPassHash = '';
+let mqttAuthUser = '';
+let mqttAuthPass = '';
+let appMounted = false;
+let watchdogTimer = null;
 let pendingAuthReq = null;
 let cards = [];
 let logs = [];
@@ -1765,17 +1800,163 @@ function closeAuthModal() {
   document.getElementById('authOverlay').classList.remove('open');
 }
 
-function logoutAdmin() {
+async function logoutAdmin() {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  } catch (e) {}
+  lockAdminScreen('');
+  toast('ĐÃ ĐĂNG XUẤT // KHÓA PHIÊN ADMIN');
+}
+
+function lockAdminScreen(errorMsg) {
+  if (client) {
+    try { client.end(true); } catch (e) {}
+    client = null;
+  }
+  clearTimeout(window._initFallback);
+  if (watchdogTimer) {
+    clearInterval(watchdogTimer);
+    watchdogTimer = null;
+  }
+  if (pendingAuthReq && pendingAuthReq.timer) {
+    clearTimeout(pendingAuthReq.timer);
+    pendingAuthReq = null;
+  }
+
   adminAuthed = false;
   adminUserHash = '';
   adminPassHash = '';
+  mqttAuthUser = '';
+  mqttAuthPass = '';
+  brokerConnected = false;
+  appMounted = false;
+  latestStatus = null;
+  lastUidValue = '---';
+  cards = [];
+  logs = [];
+  streamFrames = [];
+  telemetryPoints = [];
+  receivedInitialStatus = false;
+  receivedInitialCards = false;
+
   try {
-    sessionStorage.removeItem('sp_adm_u');
-    sessionStorage.removeItem('sp_adm_p');
+    sessionStorage.clear();
+    localStorage.removeItem('sp_cache_status');
+    localStorage.removeItem('sp_cache_cards');
+    localStorage.removeItem('sp_cache_logs');
+    localStorage.removeItem('sp_lan_user');
   } catch (e) {}
+
+  const mount = document.getElementById('adminMount');
+  if (mount) mount.innerHTML = '';
+
+  const gate = document.getElementById('adminLoginGate');
+  if (gate) gate.classList.remove('hidden');
+
+  const errBox = document.getElementById('gateAuthError');
+  const errTxt = document.getElementById('gateAuthErrorMsg');
+  if (errBox && errTxt) {
+    if (errorMsg) {
+      errTxt.textContent = '▲ ' + errorMsg;
+      errBox.classList.remove('hidden');
+    } else {
+      errBox.classList.add('hidden');
+    }
+  }
+  const uInp = document.getElementById('gateAdminUser');
+  const pInp = document.getElementById('gateAdminPass');
+  if (uInp) uInp.value = '';
+  if (pInp) pInp.value = '';
+}
+
+function mountAdminApp(mqttCfg) {
+  if (!mqttCfg || mqttCfg.role !== 'admin') {
+    lockAdminScreen('KHÔNG ĐỦ QUYỀN TRUY CẬP ADMIN');
+    return;
+  }
+
+  const mount = document.getElementById('adminMount');
+  const tpl = document.getElementById('adminAppTemplate');
+  mount.innerHTML = '';
+  mount.appendChild(tpl.content.cloneNode(true));
+  document.getElementById('adminLoginGate').classList.add('hidden');
+
+  adminAuthed = true;
+  adminUserHash = mqttCfg.admin_user_hash || '';
+  adminPassHash = mqttCfg.admin_pass_hash || '';
+  mqttAuthUser = mqttCfg.username || '';
+  mqttAuthPass = mqttCfg.password || '';
+  appMounted = true;
+
+  const savedTheme = localStorage.getItem('sp_theme') || 'dark';
+  document.documentElement.setAttribute('data-theme', savedTheme);
+  const tl = document.getElementById('themeLabel');
+  if (tl) tl.textContent = savedTheme === 'dark' ? 'PAPER MODE' : 'DARK MODE';
+
+  const wsUrl = `ws://${DEFAULT_HOST}:${mqttCfg.ws_port || 9001}`;
+  document.getElementById('inBroker').value = localStorage.getItem('sp_lan_broker') || wsUrl;
+  document.getElementById('inBackupBroker').value = localStorage.getItem('sp_lan_backup_broker') || '';
+  document.getElementById('inPrefix').value = mqttCfg.topic_prefix || localStorage.getItem('sp_lan_prefix') || DEFAULT_PREFIX;
+  document.getElementById('inUser').value = mqttAuthUser;
+  document.getElementById('inPass').value = mqttAuthPass;
+
   updateAuthUi();
-  closeAuthModal();
-  toast('LOGGED OUT // READ-ONLY MODE');
+  connectMqtt(0);
+
+  if (watchdogTimer) clearInterval(watchdogTimer);
+  watchdogTimer = setInterval(() => {
+    if (!appMounted) return;
+    if (brokerConnected && lastStatusRxMs > 0 && (Date.now() - lastStatusRxMs) > 40000) {
+      const dot = document.getElementById('espDot');
+      const txt = document.getElementById('espTxt');
+      if (dot) dot.className = 'dot warn';
+      if (txt) txt.textContent = 'ESP32: STALE';
+    }
+  }, 5000);
+}
+
+async function submitAdminGateLogin(e) {
+  e.preventDefault();
+  const u = (document.getElementById('gateAdminUser').value || '').trim();
+  const p = document.getElementById('gateAdminPass').value || '';
+  const btn = document.getElementById('gateLoginBtn');
+  const errBox = document.getElementById('gateAuthError');
+  const errTxt = document.getElementById('gateAuthErrorMsg');
+  if (errBox) errBox.classList.add('hidden');
+  if (btn) { btn.disabled = true; btn.textContent = 'ĐANG XÁC THỰC...'; }
+
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin', username: u, password: p }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      if (errTxt) errTxt.textContent = '▲ CHƯA CHẠY BACKEND AUTH (HTTP ' + res.status + ') — TẮT http.server VÀ CHẠY: python3 components/mqtt_dashboard/server/app.py';
+      if (errBox) errBox.classList.remove('hidden');
+      return;
+    }
+    if (!res.ok || data.role !== 'admin') {
+      if (errTxt) errTxt.textContent = '▲ ' + (data.message || 'SAI TÀI KHOẢN HOẶC MẬT KHẨU ADMIN');
+      if (errBox) errBox.classList.remove('hidden');
+      return;
+    }
+    const cfgRes = await fetch('/api/mqtt/config', { credentials: 'same-origin' });
+    const cfg = await cfgRes.json().catch(() => ({}));
+    if (!cfgRes.ok || cfg.role !== 'admin') {
+      if (errTxt) errTxt.textContent = '▲ KHÔNG LẤY ĐƯỢC CẤU HÌNH QUYỀN ADMIN';
+      if (errBox) errBox.classList.remove('hidden');
+      return;
+    }
+    mountAdminApp(cfg);
+  } catch (err) {
+    if (errTxt) errTxt.textContent = '▲ KHÔNG KẾT NỐI ĐƯỢC SERVER XÁC THỰC';
+    if (errBox) errBox.classList.remove('hidden');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'ĐĂNG NHẬP ADMIN'; }
+  }
 }
 
 function sendAuthRequest(payload, onResult) {
@@ -2010,6 +2191,7 @@ function restoreOfflineCache() {
 }
 
 function connectMqtt(targetIdx) {
+  if (!adminAuthed || !appMounted) return;
   if (typeof mqtt === 'undefined') {
     setBrokerState('err', 'BROKER: LIB_ERR');
     setConnectionError('MQTT.JS FAILED TO LOAD');
@@ -2028,13 +2210,12 @@ function connectMqtt(targetIdx) {
   const backupUrl = brokers[1] || '';
   const brokerUrl = brokers[activeBrokerIdx];
   topicPrefix = cleanPrefix(document.getElementById('inPrefix').value);
-  const username = document.getElementById('inUser').value.trim();
-  const password = document.getElementById('inPass').value;
+  const username = document.getElementById('inUser').value.trim() || mqttAuthUser;
+  const password = document.getElementById('inPass').value || mqttAuthPass;
 
   localStorage.setItem('sp_lan_broker', primaryUrl);
   localStorage.setItem('sp_lan_backup_broker', backupUrl);
   localStorage.setItem('sp_lan_prefix', topicPrefix);
-  localStorage.setItem('sp_lan_user', username);
 
   document.getElementById('bcPrefix').textContent = topicPrefix;
   const shortP = topicPrefix.split('/').pop() || topicPrefix;
@@ -2716,6 +2897,7 @@ function execCmd(i) {
 }
 
 document.addEventListener('keydown', e => {
+  if (!appMounted) return;
   const isModK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
   if (isModK) {
     e.preventDefault();
@@ -2742,41 +2924,34 @@ document.addEventListener('keydown', e => {
   }
 });
 
-/* ================= BOOTSTRAP ================= */
-(function initApp() {
+/* ================= BOOTSTRAP (STRICT SERVER RBAC CHECK — NO MQTT BEFORE AUTH) ================= */
+(async function initApp() {
   const savedTheme = localStorage.getItem('sp_theme');
   if (savedTheme === 'light' || savedTheme === 'dark') {
     document.documentElement.setAttribute('data-theme', savedTheme);
-    document.getElementById('themeLabel').textContent = savedTheme === 'dark' ? 'PAPER MODE' : 'DARK MODE';
   }
 
-  document.getElementById('inBroker').value = localStorage.getItem('sp_lan_broker') || DEFAULT_BROKER;
-  document.getElementById('inBackupBroker').value = localStorage.getItem('sp_lan_backup_broker') || '';
-  document.getElementById('inPrefix').value = localStorage.getItem('sp_lan_prefix') || DEFAULT_PREFIX;
-  document.getElementById('inUser').value = localStorage.getItem('sp_lan_user') || '';
-
   try {
-    const su = sessionStorage.getItem('sp_adm_u') || '';
-    const sp = sessionStorage.getItem('sp_adm_p') || '';
-    if (su.length === 64 && sp.length === 64) {
-      adminUserHash = su;
-      adminPassHash = sp;
-      adminAuthed = true;
+    const sRes = await fetch('/api/auth/session', { credentials: 'same-origin' });
+    if (!sRes.ok) {
+      lockAdminScreen('');
+      return;
     }
-  } catch (e) {}
-  updateAuthUi();
-
-  restoreOfflineCache();
-  connectMqtt(0);
-
-  // Heartbeat watchdog: warn if ESP32 stops sending 15s heartbeats for > 40s
-  setInterval(() => {
-    if (brokerConnected && lastStatusRxMs > 0 && (Date.now() - lastStatusRxMs) > 40000) {
-      const dot = document.getElementById('espDot');
-      dot.className = 'dot warn';
-      document.getElementById('espTxt').textContent = 'ESP32: STALE';
+    const sess = await sRes.json();
+    if (!sess.authenticated || sess.role !== 'admin') {
+      lockAdminScreen(`TÀI KHOẢN HIỆN TẠI (${String(sess.role || 'GUEST').toUpperCase()}) KHÔNG CÓ QUYỀN ADMIN`);
+      return;
     }
-  }, 5000);
+    const cRes = await fetch('/api/mqtt/config', { credentials: 'same-origin' });
+    if (!cRes.ok) {
+      lockAdminScreen('');
+      return;
+    }
+    const cfg = await cRes.json();
+    mountAdminApp(cfg);
+  } catch (e) {
+    lockAdminScreen('');
+  }
 })();
 </script>
 </body>

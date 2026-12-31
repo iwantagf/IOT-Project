@@ -29,6 +29,8 @@ constexpr const char* WIFI_SSID = "Hust";
 constexpr const char* WIFI_PASS = "66668888@";
 constexpr const char* MQTT_BROKER_URI = "mqtt://192.168.1.134:1883";  // IP LAN máy chạy Mosquitto chính
 constexpr const char* MQTT_BACKUP_BROKER_URI = "";                    // IP Broker dự phòng (để "" nếu không dùng)
+constexpr const char* MQTT_USERNAME = "esp32";                        // Tài khoản Mosquitto riêng cho ESP32
+constexpr const char* MQTT_PASSWORD = "Esp32#Park2026!";              // Khớp với components/mqtt_dashboard/broker/passwd
 constexpr uint16_t DASHBOARD_WEB_PORT = 8000;
 constexpr const char* MQTT_TOPIC_PREFIX = "smart_parking/gate1";
 constexpr uint8_t TOTAL_PARKING_SLOTS = 6;
@@ -430,6 +432,8 @@ extern "C" void app_main(void) {
     dash_cfg.wifi_password = WIFI_PASS;
     dash_cfg.broker_uri = MQTT_BROKER_URI;
     dash_cfg.backup_broker_uri = MQTT_BACKUP_BROKER_URI;
+    dash_cfg.username = MQTT_USERNAME;
+    dash_cfg.password = MQTT_PASSWORD;
     dash_cfg.dashboard_web_port = DASHBOARD_WEB_PORT;
     dash_cfg.topic_prefix = MQTT_TOPIC_PREFIX;
     dash_cfg.total_slots = TOTAL_PARKING_SLOTS;

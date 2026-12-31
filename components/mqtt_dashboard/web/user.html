@@ -459,260 +459,102 @@ tbody tr:hover { background: var(--surface); }
 <header class="topbar">
   <div class="brand">
     <span class="brand-sq"></span>
-    <span class="mono" style="font-size:12px;font-weight:600;letter-spacing:0.08em">SMART_PARKING // DRIVER PORTAL</span>
+    <span class="mono" style="font-size:12px;font-weight:600;letter-spacing:0.08em">SMART_PARKING // KHÁCH GỬI XE</span>
   </div>
   <div class="tb-right">
-    <div class="tb-pill mono">
-      <span id="brokerDot" class="dot warn"></span>
-      <span id="brokerTxt">BROKER: INIT</span>
-    </div>
-    <div class="tb-pill mono" style="margin-left:-1px">
-      <span id="uTopTempDot" class="dot"></span>
-      <span id="uTopTempTxt">--°C / --%</span>
-    </div>
     <div id="userChip" class="tb-pill mono hidden">
       <span class="dot ok"></span>
       <span id="userUidLabel">---</span>
     </div>
     <button class="btn" style="height:30px;margin-left:-1px" onclick="toggleTheme()" id="themeBtn">PAPER</button>
     <a class="btn" style="height:30px;margin-left:-1px;text-decoration:none" href="index.html">PORTAL</a>
-    <a class="btn" style="height:30px;margin-left:-1px;text-decoration:none" href="guard.html">BẢO VỆ</a>
-    <a class="btn" style="height:30px;margin-left:-1px;text-decoration:none" href="admin.html">ADMIN</a>
-    <button id="logoutBtn" class="btn btn-err hidden" style="height:30px;margin-left:-1px" onclick="logout()">LOGOUT</button>
+    <button id="logoutBtn" class="btn btn-err hidden" style="height:30px;margin-left:-1px" onclick="logout()">ĐĂNG XUẤT</button>
   </div>
 </header>
 
-<!-- EMERGENCY FIRE ALERT BANNER (DHT22) -->
-<div id="fireBanner" class="fire-banner mono hidden">
-  <span id="fireBannerText">▲ EMERGENCY FIRE ALERT (DHT22) — BARRIER AUTO-OPENED FOR EVACUATION</span>
-  <span id="fireTempTag">--°C</span>
-</div>
-
-<!-- INLINE CONNECTION ERROR -->
-<div id="connErrorBar" class="state-error hidden" style="border-left:none;border-right:none;border-top:none">
-  <span class="mono" id="connErrorMsg">▲ MQTT_DISCONNECTED</span>
-  <button class="btn btn-err" onclick="connectMqtt()">[RETRY]</button>
-</div>
-
-<!-- ================= VIEW 1: CARD UID LOOKUP GATE ================= -->
+<!-- ================= VIEW 1: ĐĂNG NHẬP KHÁCH GỬI XE (KHÔNG MOUNT DỮ LIỆU KHI CHƯA XÁC THỰC) ================= -->
 <main id="authView" class="auth-wrap">
   <section class="auth-panel">
     <div class="auth-head">
-      <div class="kicker">TRA CỨU THẺ GỬI XE • KHÔNG CẦN MẬT KHẨU</div>
-      <h1 class="serif">Nhập mã UID thẻ để xem trạng thái</h1>
+      <div class="kicker">KHÁCH HÀNG GỬI XE</div>
+      <h1 class="serif">Đăng nhập tra cứu xe</h1>
     </div>
 
     <div class="auth-body">
       <div id="authError" class="state-error hidden">
-        <span class="mono" id="authErrorMsg">▲ INVALID_UID</span>
+        <span class="mono" id="authErrorMsg">▲ ĐĂNG NHẬP THẤT BẠI</span>
         <button class="btn btn-err" style="height:24px" onclick="hideAuthError()">[OK]</button>
       </div>
 
       <div class="field">
         <label class="kicker" for="loginUid">MÃ UID THẺ (HOẶC BIỂN SỐ ĐÃ ĐĂNG KÝ)</label>
-        <input id="loginUid" class="input" type="text" placeholder="AA:BB:CC:DD hoặc 30A-12345" onkeydown="if(event.key==='Enter')login()">
+        <input id="loginUid" class="input" type="text" placeholder="AA:BB:CC:DD hoặc 30A-12345" autocomplete="off" onkeydown="if(event.key==='Enter')login()">
       </div>
 
-      <details style="border:1px solid var(--border);padding:8px 10px;background:var(--bg)">
-        <summary class="kicker" style="cursor:pointer">LAN BROKER SETTINGS</summary>
-        <div style="display:grid;gap:8px;margin-top:8px">
-          <input id="inBroker" class="input" type="text" placeholder="ws://192.168.1.100:9001">
-          <input id="inPrefix" class="input" type="text" placeholder="smart_parking/gate1">
-          <button class="btn" onclick="connectMqtt()">RECONNECT BROKER</button>
-        </div>
-      </details>
-
-      <button class="btn btn-primary" style="width:100%;height:36px" onclick="login()">XEM THÔNG TIN XE →</button>
+      <button id="loginBtn" class="btn btn-primary" style="width:100%;height:36px" onclick="login()">XEM THÔNG TIN</button>
     </div>
 
     <div class="auth-foot mono">
-      <span id="regCardsHint">SYNCED CARDS: 0</span>
-      <span>KHÁCH VÃNG LAI / THẺ THÁNG</span>
+      <span>CHỈ CẦN UID THẺ</span>
+      <span>KHÔNG CẦN MẬT KHẨU</span>
     </div>
   </section>
 </main>
 
-<!-- ================= VIEW 2: AUTHENTICATED USER PORTAL ================= -->
-<main id="portalView" class="portal-grid hidden">
-  <!-- TIER 1: METRIC STRIP -->
+<!-- MOUNT POINT CHỈ ĐƯỢC RENDER SAU KHI XÁC THỰC ROLE USER THÀNH CÔNG -->
+<div id="userMount"></div>
+
+<!-- ================= VIEW 2: ĐÚNG 4 THÔNG TIN CỐT LÕI CỦA KHÁCH HÀNG ================= -->
+<template id="userPortalTemplate">
+<main id="portalView" class="portal-grid">
   <section class="metric-strip">
     <div class="metric-cell">
-      <div class="kicker">AVAILABLE SLOTS</div>
-      <div id="uFreeSlots" class="metric-val mono"><span class="skel" style="width:90px;height:28px"></span></div>
-      <div id="uSlotDelta" class="metric-sub mono"><span class="skel" style="width:130px;height:14px"></span></div>
+      <div class="kicker">NHIỆT ĐỘ</div>
+      <div id="uTempVal" class="metric-val mono">--°C</div>
+      <div id="uTempSub" class="metric-sub mono"><span>CẢM BIẾN DHT22</span></div>
     </div>
 
     <div class="metric-cell">
-      <div class="kicker">MY VEHICLE STATUS</div>
-      <div id="uMyState" class="metric-val mono" style="font-size:20px"><span class="skel" style="width:120px;height:26px"></span></div>
-      <div id="uMySub" class="metric-sub mono"><span class="skel" style="width:140px;height:14px"></span></div>
+      <div class="kicker">ĐỘ ẨM</div>
+      <div id="uHumVal" class="metric-val mono">--%</div>
+      <div id="uHumSub" class="metric-sub mono"><span>CẢM BIẾN DHT22</span></div>
     </div>
 
     <div class="metric-cell">
-      <div class="kicker">DURATION &amp; EST. FEE</div>
-      <div id="uDuration" class="metric-val mono" style="font-size:22px">00:00:00</div>
-      <div id="uFee" class="metric-sub mono"><span>FEE: 0 VND</span><span>15M FREE</span></div>
+      <div class="kicker">THỜI GIAN ĐÃ ĐỖ XE</div>
+      <div id="uDuration" class="metric-val mono">00:00:00</div>
+      <div id="uDurSub" class="metric-sub mono"><span>ĐANG ĐỒNG BỘ...</span></div>
     </div>
 
     <div class="metric-cell">
-      <div class="kicker">ENVIRONMENT (DHT22)</div>
-      <div id="uEnvVal" class="metric-val mono" style="font-size:22px"><span class="skel" style="width:120px;height:26px"></span></div>
-      <div id="uEnvSub" class="metric-sub mono"><span>SAFETY: CHECKING</span></div>
-    </div>
-  </section>
-
-  <!-- TIER 2 LEFT (SPAN-8): LIVE BAY MAP -->
-  <section class="col-8">
-    <div class="panel-head">
-      <span class="kicker">LIVE PARKING BAY OVERVIEW</span>
-      <span id="uGateBadge" class="sem-badge sem-ok">● GATE CLOSED</span>
-    </div>
-    <div class="panel-body">
-      <div id="bayLoading"><div class="skel" style="width:100%;height:78px"></div></div>
-      <div id="bayMap" class="slot-visual hidden"></div>
-      <div class="mono" style="font-size:11px;color:var(--muted);display:flex;gap:16px;flex-wrap:wrap">
-        <span><span class="dot ok"></span> AVAILABLE</span>
-        <span><span class="dot accent"></span> OCCUPIED</span>
-        <span><span class="dot warn"></span> RESERVED (15M HOLD)</span>
-      </div>
-    </div>
-  </section>
-
-  <!-- TIER 2 RIGHT (SPAN-4): SMART RESERVATION & DRIVER PROFILE -->
-  <aside class="col-4">
-    <div class="panel-head">
-      <span class="kicker">SMART SLOT RESERVATION</span>
-      <span id="resStatusBadge" class="sem-badge sem-ok">READY</span>
-    </div>
-    <div class="panel-body">
-      <div class="kv-list mono">
-        <div class="kv-row"><span class="kicker">DRIVER LABEL</span><strong id="uLabel">---</strong></div>
-        <div class="kv-row"><span class="kicker">CARD UID</span><span id="uUid">---</span></div>
-        <div class="kv-row"><span class="kicker">AUTH MODE</span><span id="uAuthMode">VERIFIED</span></div>
-        <div class="kv-row"><span class="kicker">RESERVATION</span><span id="uResTimer">NONE</span></div>
-      </div>
-
-      <div style="display:flex;gap:0">
-        <button id="btnReserve" class="btn btn-primary" style="flex:1" onclick="reserveMySlot()">RESERVE SLOT (15M)</button>
-        <button id="btnCancelRes" class="btn btn-err hidden" style="flex:1" onclick="cancelMySlot()">CANCEL RESERVATION</button>
-      </div>
-    </div>
-  </aside>
-
-  <!-- TIER 3 (COL-SPAN-12): PERSONAL ACCESS HISTORY -->
-  <section class="col-12">
-    <div class="panel-head">
-      <span class="kicker">MY ACCESS &amp; SAFETY HISTORY</span>
-      <span id="myLogCount" class="mono" style="font-size:11px;color:var(--muted)">0 RECORDS</span>
-    </div>
-
-    <div id="myLogsEmpty" class="state-empty">
-      <span class="mono">NO_PERSONAL_EVENTS_RECORDED_YET</span>
-      <button class="btn" onclick="reserveMySlot()">RESERVE A SLOT</button>
-    </div>
-
-    <div id="myLogsWrap" class="table-scroll hidden">
-      <table>
-        <thead>
-          <tr>
-            <th class="ta-l">TIME</th>
-            <th class="ta-c">EVENT</th>
-            <th class="ta-l">UID</th>
-            <th class="ta-l">DETAILS</th>
-            <th class="ta-r">SYNC</th>
-          </tr>
-        </thead>
-        <tbody id="myLogsBody"></tbody>
-      </table>
+      <div class="kicker">SỐ TIỀN CẦN PHẢI ĐÓNG</div>
+      <div id="uFeeVal" class="metric-val mono">0 đ</div>
+      <div id="uFeeSub" class="metric-sub mono"><span>15 PHÚT ĐẦU MIỄN PHÍ</span><span>5.000đ / 30P</span></div>
     </div>
   </section>
 </main>
+</template>
 
 <div id="toast" class="toast mono"></div>
 
 <script>
 const DEFAULT_HOST = location.hostname || '127.0.0.1';
-const DEFAULT_BROKER = `ws://${DEFAULT_HOST}:9001`;
-const DEFAULT_PREFIX = 'smart_parking/gate1';
 
 let client = null;
-let topicPrefix = DEFAULT_PREFIX;
-let statusData = null;
-let syncedCards = [];
-let parkedList = [];
-let reserveList = [];
-let myLogs = [];
-let sessionUser = null;  // { uid, label, verified }
+let sessionUser = null;
+let mqttCfg = null;
+let tickTimer = null;
+let pollTimer = null;
 
-/* Pure-JS SHA-256 (works over http:// LAN IP where crypto.subtle is unavailable) */
-function sha256Hex(ascii) {
-  function rr(v, a) { return (v >>> a) | (v << (32 - a)); }
-  const maxW = Math.pow(2, 32);
-  let res = '';
-  const words = [];
-  const bitLen = ascii.length * 8;
-  const h = sha256Hex.h = sha256Hex.h || [];
-  const k = sha256Hex.k = sha256Hex.k || [];
-  let pc = k.length;
-  const comp = {};
-  for (let c = 2; pc < 64; c++) {
-    if (!comp[c]) {
-      for (let i = 0; i < 313; i += c) comp[i] = c;
-      h[pc] = (Math.pow(c, 0.5) * maxW) | 0;
-      k[pc++] = (Math.pow(c, 1 / 3) * maxW) | 0;
-    }
-  }
-  ascii += '\x80';
-  while (ascii.length % 64 - 56) ascii += '\x00';
-  for (let i = 0; i < ascii.length; i++) {
-    const j = ascii.charCodeAt(i);
-    words[i >> 2] |= j << ((3 - i) % 4) * 8;
-  }
-  words[words.length] = (bitLen / maxW) | 0;
-  words[words.length] = bitLen;
-  const hash = h.slice(0, 8);
-  for (let j = 0; j < words.length;) {
-    const w = words.slice(j, j += 16);
-    const oldH = hash.slice(0);
-    for (let i = 0; i < 64; i++) {
-      const w15 = w[i - 15], w2 = w[i - 2];
-      const a = hash[0], e = hash[4];
-      const t1 = hash[7]
-        + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25))
-        + ((e & hash[5]) ^ ((~e) & hash[6]))
-        + k[i]
-        + (w[i] = (i < 16) ? w[i] : (
-          w[i - 16]
-          + (rr(w15, 7) ^ rr(w15, 18) ^ (w15 >>> 3))
-          + w[i - 7]
-          + (rr(w2, 17) ^ rr(w2, 19) ^ (w2 >>> 10))
-        ) | 0);
-      const t2 = (rr(a, 2) ^ rr(a, 13) ^ rr(a, 22))
-        + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
-      hash.unshift((t1 + t2) | 0);
-      hash[4] = (hash[4] + t1) | 0;
-      hash.pop();
-    }
-    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldH[i]) | 0;
-  }
-  for (let i = 0; i < 8; i++) {
-    for (let j = 3; j + 1; j--) {
-      const b = (hash[i] >> (j * 8)) & 255;
-      res += ((b < 16) ? '0' : '') + b.toString(16);
-    }
-  }
-  return res;
-}
-
-function normalizeUid(raw) {
-  const clean = String(raw || '').toUpperCase().replace(/[^0-9A-F]/g, '');
-  if (clean.length !== 8) return null;
-  return clean.match(/.{2}/g).join(':');
-}
-
-function esc(s) {
-  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
+// Trạng thái 4 chỉ số của riêng xe đang đăng nhập
+let state4 = {
+  dht_valid: false,
+  temp_c: 0,
+  hum_pct: 0,
+  parked: false,
+  base_parked_s: 0,
+  synced_at_ms: 0,
+};
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -739,149 +581,9 @@ function hideAuthError() {
   document.getElementById('authError').classList.add('hidden');
 }
 
-function connectMqtt() {
-  const brokerUrl = document.getElementById('inBroker').value.trim() || DEFAULT_BROKER;
-  topicPrefix = (document.getElementById('inPrefix').value.trim() || DEFAULT_PREFIX).replace(/\/+$/, '');
-  localStorage.setItem('sp_lan_broker', brokerUrl);
-  localStorage.setItem('sp_lan_prefix', topicPrefix);
-
-  if (client) { client.end(true); client = null; }
-  document.getElementById('brokerDot').className = 'dot warn';
-  document.getElementById('brokerTxt').textContent = 'BROKER: CONNECTING';
-  document.getElementById('connErrorBar').classList.add('hidden');
-
-  try {
-    client = mqtt.connect(brokerUrl, {
-      clientId: 'user_portal_' + Math.random().toString(16).slice(2, 8),
-      clean: true,
-      reconnectPeriod: 3000,
-    });
-  } catch (e) {
-    document.getElementById('brokerDot').className = 'dot err';
-    document.getElementById('brokerTxt').textContent = 'BROKER: ERROR';
-    document.getElementById('connErrorBar').classList.remove('hidden');
-    return;
-  }
-
-  client.on('connect', () => {
-    document.getElementById('brokerDot').className = 'dot ok';
-    document.getElementById('brokerTxt').textContent = 'BROKER: ONLINE';
-    document.getElementById('connErrorBar').classList.add('hidden');
-    client.subscribe([
-      `${topicPrefix}/status`,
-      `${topicPrefix}/cards`,
-      `${topicPrefix}/parked`,
-      `${topicPrefix}/event`,
-    ]);
-  });
-
-  client.on('close', () => {
-    document.getElementById('brokerDot').className = 'dot err';
-    document.getElementById('brokerTxt').textContent = 'BROKER: OFFLINE';
-    document.getElementById('connErrorBar').classList.remove('hidden');
-    document.getElementById('connErrorMsg').textContent = '▲ BROKER_DISCONNECTED: ' + brokerUrl;
-  });
-
-  client.on('message', (topic, payload) => {
-    try {
-      const data = JSON.parse(payload.toString());
-      if (topic === `${topicPrefix}/status`) {
-        statusData = data;
-        renderPortal();
-      } else if (topic === `${topicPrefix}/cards`) {
-        syncedCards = Array.isArray(data.cards) ? data.cards : [];
-        document.getElementById('regCardsHint').textContent = `SYNCED CARDS: ${syncedCards.length}`;
-      } else if (topic === `${topicPrefix}/parked`) {
-        parkedList = Array.isArray(data.parked) ? data.parked : [];
-        reserveList = Array.isArray(data.reservations) ? data.reservations : [];
-        renderPortal();
-      } else if (topic === `${topicPrefix}/event`) {
-        if (sessionUser && (data.uid === sessionUser.uid || String(data.event).includes('FIRE'))) {
-          myLogs.unshift({
-            time: new Date().toTimeString().slice(0, 8),
-            event: data.event || 'INFO',
-            uid: data.uid || '---',
-            note: data.note || '',
-            offline_sync: Boolean(data.offline_sync),
-          });
-          if (myLogs.length > 50) myLogs.pop();
-          renderMyLogs();
-        }
-      }
-    } catch (e) {}
-  });
-}
-
-function login() {
-  hideAuthError();
-  const rawIdent = document.getElementById('loginUid').value.trim();
-
-  if (!rawIdent) {
-    showAuthError('NHẬP MÃ UID THẺ (VD: AA:BB:CC:DD) HOẶC BIỂN SỐ');
-    return;
-  }
-
-  let uid = normalizeUid(rawIdent);
-  let matched = uid ? syncedCards.find(c => normalizeUid(c.uid) === uid) : null;
-  if (!matched) {
-    const q = rawIdent.toLowerCase();
-    matched = syncedCards.find(c => String(c.label || '').trim().toLowerCase() === q) || null;
-    if (matched) uid = normalizeUid(matched.uid);
-  }
-
-  if (!uid) {
-    showAuthError('UID KHÔNG HỢP LỆ (NHẬP 8 KÝ TỰ HEX, VD: AA:BB:CC:DD)');
-    return;
-  }
-
-  if (matched) {
-    sessionUser = {
-      uid,
-      label: matched.label || 'THẺ ĐÃ ĐĂNG KÝ',
-      verified: true,
-      pinHash: matched.pin_hash || '',
-    };
-  } else {
-    // Khách vãng lai: chỉ cần nhập đúng UID thẻ là xem được trạng thái & phí gửi xe
-    sessionUser = {
-      uid,
-      label: 'KHÁCH VÃNG LAI',
-      verified: false,
-      pinHash: '',
-    };
-  }
-
-  sessionStorage.setItem('sp_driver_session', JSON.stringify(sessionUser));
-  enterPortal();
-}
-
-function logout() {
-  sessionUser = null;
-  myLogs = [];
-  sessionStorage.removeItem('sp_driver_session');
-  document.getElementById('portalView').classList.add('hidden');
-  document.getElementById('authView').classList.remove('hidden');
-  document.getElementById('userChip').classList.add('hidden');
-  document.getElementById('logoutBtn').classList.add('hidden');
-}
-
-function enterPortal() {
-  document.getElementById('authView').classList.add('hidden');
-  document.getElementById('portalView').classList.remove('hidden');
-  document.getElementById('userChip').classList.remove('hidden');
-  document.getElementById('logoutBtn').classList.remove('hidden');
-  document.getElementById('userUidLabel').textContent = sessionUser.uid;
-  document.getElementById('uUid').textContent = sessionUser.uid;
-  document.getElementById('uLabel').textContent = sessionUser.label;
-  document.getElementById('uAuthMode').textContent = sessionUser.verified ? 'THẺ ĐÃ ĐĂNG KÝ' : 'KHÁCH VÃNG LAI (UID)';
-  renderPortal();
-  renderMyLogs();
-}
-
 function calcFeeVnd(durationSec) {
-  if (durationSec <= 900) return 0; // First 15 min free
-  const blocks = Math.ceil((durationSec - 900) / 1800); // 5,000 VND per 30m
-  return blocks * 5000;
+  if (durationSec <= 900) return 0; // 15 phút đầu miễn phí
+  return Math.ceil((durationSec - 900) / 1800) * 5000;
 }
 
 function fmtHms(sec) {
@@ -892,173 +594,238 @@ function fmtHms(sec) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
-function renderPortal() {
-  // Fire Alert Banner & Topbar Temp (visible even on login screen!)
-  const isFire = Boolean(statusData && statusData.fire_alert);
-  document.getElementById('fireBanner').classList.toggle('hidden', !isFire);
-  if (isFire) {
-    document.getElementById('fireTempTag').textContent = `${Number(statusData.temp_c || 0).toFixed(1)}°C`;
+function lockUser(errMsg) {
+  if (client) {
+    try { client.end(true); } catch (e) {}
+    client = null;
   }
-  const uTopTxt = document.getElementById('uTopTempTxt');
-  const uTopDot = document.getElementById('uTopTempDot');
-  if (statusData && statusData.dht_valid) {
-    if (uTopTxt) {
-      uTopTxt.textContent = `${Number(statusData.temp_c).toFixed(1)}°C / ${Number(statusData.hum_pct).toFixed(0)}%`;
-      uTopTxt.style.color = isFire ? 'var(--err)' : 'var(--text)';
+  if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+
+  sessionUser = null;
+  mqttCfg = null;
+  state4 = { dht_valid: false, temp_c: 0, hum_pct: 0, parked: false, base_parked_s: 0, synced_at_ms: 0 };
+
+  try { sessionStorage.clear(); } catch (e) {}
+
+  document.getElementById('userMount').innerHTML = '';
+  document.getElementById('userChip').classList.add('hidden');
+  document.getElementById('logoutBtn').classList.add('hidden');
+  document.getElementById('authView').classList.remove('hidden');
+  document.getElementById('loginUid').value = '';
+  if (errMsg) showAuthError(errMsg);
+  else hideAuthError();
+}
+
+function render4Metrics() {
+  if (!sessionUser) return;
+  const tEl = document.getElementById('uTempVal');
+  const hEl = document.getElementById('uHumVal');
+  const dEl = document.getElementById('uDuration');
+  const dsEl = document.getElementById('uDurSub');
+  const fEl = document.getElementById('uFeeVal');
+  if (!tEl || !hEl || !dEl || !fEl) return;
+
+  if (state4.dht_valid) {
+    tEl.textContent = `${Number(state4.temp_c).toFixed(1)}°C`;
+    hEl.textContent = `${Number(state4.hum_pct).toFixed(0)}%`;
+  } else {
+    tEl.textContent = '--°C';
+    hEl.textContent = '--%';
+  }
+
+  let durSec = 0;
+  if (state4.parked) {
+    const elapsed = state4.synced_at_ms > 0 ? Math.max(0, Math.floor((Date.now() - state4.synced_at_ms) / 1000)) : 0;
+    durSec = state4.base_parked_s + elapsed;
+    dEl.textContent = fmtHms(durSec);
+    if (dsEl) dsEl.innerHTML = `<span style="color:var(--ok)">● XE ĐANG TRONG BÃI</span>`;
+  } else {
+    dEl.textContent = '00:00:00';
+    if (dsEl) dsEl.innerHTML = `<span>XE CHƯA VÀO BÃI</span>`;
+  }
+
+  const fee = state4.parked ? calcFeeVnd(durSec) : 0;
+  fEl.textContent = fee === 0 ? '0 đ' : `${fee.toLocaleString('vi-VN')} đ`;
+  fEl.style.color = fee > 0 ? 'var(--accent)' : 'var(--ok)';
+}
+
+async function fetchUser4Metrics() {
+  if (!sessionUser) return;
+  try {
+    const res = await fetch('/api/user/me', { credentials: 'same-origin' });
+    if (res.status === 401 || res.status === 403) {
+      lockUser('Phiên đăng nhập hết hạn hoặc không hợp lệ.');
+      return;
     }
-    if (uTopDot) uTopDot.className = 'dot ' + (isFire ? 'err' : 'ok');
-  } else if (uTopTxt) {
-    uTopTxt.textContent = '--°C / --%';
-    uTopTxt.style.color = 'var(--muted)';
-    if (uTopDot) uTopDot.className = 'dot';
-  }
-
-  if (!sessionUser || !statusData) return;
-
-  const total = Number(statusData.total_slots) || 4;
-  const occ = Number(statusData.occupied_slots) || 0;
-  const res = Number(statusData.reserved_slots) || 0;
-  const free = Number(statusData.free_slots ?? Math.max(0, total - occ - res));
-  const usedPct = total > 0 ? Math.round(((occ + res) / total) * 100) : 0;
-
-  document.getElementById('uFreeSlots').innerHTML =
-    `<span style="color:${free === 0 ? 'var(--err)' : 'var(--ok)'}">${free}</span><span style="font-size:14px;color:var(--muted)">/ ${total}</span>`;
-  document.getElementById('uSlotDelta').innerHTML =
-    `<div style="width:100%">
-       <div style="display:flex;justify-content:space-between"><span>OCC:${occ} · RES:${res}</span><span>${free === 0 ? '▲ FULL' : '● OPEN'}</span></div>
-       <div class="flat-bar"><div class="flat-bar-fill ${free === 0 ? 'err' : ''}" style="width:${usedPct}%"></div></div>
-     </div>`;
-
-  // My Vehicle Status
-  const myPark = parkedList.find(p => normalizeUid(p.uid) === sessionUser.uid);
-  const myRes = reserveList.find(r => normalizeUid(r.uid) === sessionUser.uid);
-  const uptime = Number(statusData.uptime_s) || 0;
-
-  if (myPark) {
-    const dur = Math.max(0, uptime - Number(myPark.entry_uptime_s || 0));
-    const fee = calcFeeVnd(dur);
-    document.getElementById('uMyState').innerHTML = `<span class="dot accent"></span><span>PARKED INSIDE</span>`;
-    document.getElementById('uMySub').innerHTML = `<span>ANTI-PASSBACK ACTIVE</span>`;
-    document.getElementById('uDuration').textContent = fmtHms(dur);
-    document.getElementById('uFee').innerHTML = `<span>EST: ${fee.toLocaleString('vi-VN')} VND</span><span>5K / 30M</span>`;
-  } else if (myRes) {
-    const rem = Math.max(0, Number(myRes.expire_uptime_s || 0) - uptime);
-    document.getElementById('uMyState').innerHTML = `<span class="dot warn"></span><span>SLOT RESERVED</span>`;
-    document.getElementById('uMySub').innerHTML = `<span>HOLD REMAINING: ${fmtHms(rem)}</span>`;
-    document.getElementById('uDuration').textContent = '00:00:00';
-    document.getElementById('uFee').innerHTML = `<span>FEE: 0 VND</span><span>HOLD ACTIVE</span>`;
-  } else {
-    document.getElementById('uMyState').innerHTML = `<span class="dot ok"></span><span>OUTSIDE LOT</span>`;
-    document.getElementById('uMySub').innerHTML = `<span>SCAN RFID AT GATE</span>`;
-    document.getElementById('uDuration').textContent = '00:00:00';
-    document.getElementById('uFee').innerHTML = `<span>FEE: 0 VND</span><span>15M FREE</span>`;
-  }
-
-  // Reservation controls
-  document.getElementById('btnReserve').classList.toggle('hidden', Boolean(myRes || myPark));
-  document.getElementById('btnCancelRes').classList.toggle('hidden', !myRes);
-  document.getElementById('uResTimer').textContent = myRes
-    ? `ACTIVE (${fmtHms(Math.max(0, Number(myRes.expire_uptime_s || 0) - uptime))})`
-    : (myPark ? 'CHECKED IN' : 'NONE');
-  document.getElementById('resStatusBadge').className = 'sem-badge ' + (myRes ? 'sem-warn' : (myPark ? 'sem-accent' : 'sem-ok'));
-  document.getElementById('resStatusBadge').textContent = myRes ? '● RESERVED' : (myPark ? '● PARKED' : '● READY');
-
-  // DHT22 Environment
-  if (statusData.dht_valid) {
-    document.getElementById('uEnvVal').innerHTML =
-      `<span style="color:${isFire ? 'var(--err)' : 'var(--text)'}">${Number(statusData.temp_c).toFixed(1)}°C</span><span style="font-size:14px;color:var(--muted)">${Number(statusData.hum_pct).toFixed(0)}%</span>`;
-    document.getElementById('uEnvSub').innerHTML = isFire
-      ? `<span style="color:var(--err)">▲ FIRE ALERT</span><span>EVACUATE</span>`
-      : `<span style="color:var(--ok)">● SAFE</span><span>DHT22 LIVE</span>`;
-  } else {
-    document.getElementById('uEnvVal').textContent = '--°C';
-    document.getElementById('uEnvSub').innerHTML = `<span>DHT22 SENSOR OFFLINE</span>`;
-  }
-
-  // Gate badge
-  const gBadge = document.getElementById('uGateBadge');
-  gBadge.className = 'sem-badge ' + (statusData.barrier_open ? 'sem-ok' : 'sem-warn');
-  gBadge.textContent = statusData.barrier_open ? '● GATE OPEN' : '● GATE CLOSED';
-
-  // Visual Slot Bay Map
-  document.getElementById('bayLoading').classList.add('hidden');
-  const mapEl = document.getElementById('bayMap');
-  mapEl.classList.remove('hidden');
-  let html = '';
-  for (let i = 0; i < total; i++) {
-    let cls = 'free', txt = '● AVAILABLE';
-    if (i < occ) { cls = 'occ'; txt = '■ OCCUPIED'; }
-    else if (i < occ + res) { cls = 'res'; txt = '◆ RESERVED'; }
-    html += `<div class="slot-bay ${cls} mono"><span class="kicker">BAY 0${i + 1}</span><strong>${txt}</strong></div>`;
-  }
-  mapEl.innerHTML = html;
+    if (!res.ok) return;
+    const d = await res.json();
+    state4.dht_valid = Boolean(d.dht_valid);
+    state4.temp_c = Number(d.temp_c || 0);
+    state4.hum_pct = Number(d.hum_pct || 0);
+    state4.parked = Boolean(d.parked);
+    state4.base_parked_s = Math.max(0, Number(d.parked_seconds || 0));
+    state4.synced_at_ms = Date.now();
+    render4Metrics();
+  } catch (e) {}
 }
 
-function renderMyLogs() {
-  document.getElementById('myLogCount').textContent = `${myLogs.length} RECORDS`;
-  const empty = document.getElementById('myLogsEmpty');
-  const wrap = document.getElementById('myLogsWrap');
-  if (myLogs.length === 0) {
-    wrap.classList.add('hidden');
-    empty.classList.remove('hidden');
+function connectUserMqtt() {
+  if (!sessionUser || !mqttCfg || typeof mqtt === 'undefined') return;
+  if (client) { client.end(true); client = null; }
+
+  const brokerUrl = localStorage.getItem('sp_lan_broker') || `ws://${DEFAULT_HOST}:${mqttCfg.ws_port || 9001}`;
+  const prefix = (mqttCfg.topic_prefix || 'smart_parking/gate1').replace(/\/+$/, '');
+  const topics = Array.isArray(mqttCfg.subscribe_topics) ? mqttCfg.subscribe_topics : [];
+  if (topics.length === 0) return;
+
+  try {
+    client = mqtt.connect(brokerUrl, {
+      clientId: 'user_' + Math.random().toString(16).slice(2, 8),
+      username: mqttCfg.username,
+      password: mqttCfg.password,
+      clean: true,
+      reconnectPeriod: 4000,
+    });
+  } catch (e) {
     return;
   }
-  empty.classList.add('hidden');
-  wrap.classList.remove('hidden');
-  document.getElementById('myLogsBody').innerHTML = myLogs.map(l => `
-    <tr>
-      <td class="ta-l mono">${esc(l.time)}</td>
-      <td class="ta-c"><span class="sem-badge ${l.event.includes('FIRE') || l.event.includes('DENIED') ? 'sem-err' : 'sem-ok'}">● ${esc(l.event)}</span></td>
-      <td class="ta-l mono">${esc(l.uid)}</td>
-      <td class="ta-l">${esc(l.note || '---')}</td>
-      <td class="ta-r mono">${l.offline_sync ? 'NVS_SYNC' : 'LIVE'}</td>
-    </tr>
-  `).join('');
+
+  client.on('connect', () => {
+    if (!sessionUser) { client.end(true); return; }
+    client.subscribe(topics);
+  });
+
+  client.on('message', (topic, payload) => {
+    if (!sessionUser) return;
+    try {
+      const d = JSON.parse(payload.toString());
+      if (topic === `${prefix}/env`) {
+        state4.dht_valid = Boolean(d.dht_valid);
+        state4.temp_c = Number(d.temp_c || 0);
+        state4.hum_pct = Number(d.hum_pct || 0);
+        render4Metrics();
+      } else if (topic.startsWith(`${prefix}/user/`)) {
+        state4.parked = Boolean(d.parked);
+        if (state4.parked) {
+          const up = Number(d.uptime_s || 0);
+          const entry = Number(d.entry_uptime_s || 0);
+          state4.base_parked_s = up >= entry ? (up - entry) : 0;
+          state4.synced_at_ms = Date.now();
+        } else {
+          state4.base_parked_s = 0;
+          state4.synced_at_ms = Date.now();
+        }
+        render4Metrics();
+      }
+    } catch (e) {}
+  });
 }
 
-function reserveMySlot() {
-  if (!sessionUser || !client || !client.connected) {
-    toast('ERROR // BROKER OFFLINE');
+async function mountUserPortal(sess, cfg) {
+  if (!sess || sess.role !== 'user' || !cfg || cfg.role !== 'user') {
+    lockUser('Tài khoản hiện tại không có quyền Khách gửi xe.');
     return;
   }
-  client.publish(`${topicPrefix}/cmd/reserve`, JSON.stringify({
-    action: 'reserve',
-    uid: sessionUser.uid,
-    pin_hash: sessionUser.pinHash || sha256Hex(`${sessionUser.uid}:1234`).slice(0, 16),
-    ttl_s: 900,
-  }), { qos: 1 });
-  toast('RESERVATION SENT (15M HOLD)');
+  sessionUser = sess;
+  mqttCfg = cfg;
+
+  const mount = document.getElementById('userMount');
+  const tpl = document.getElementById('userPortalTemplate');
+  mount.innerHTML = '';
+  mount.appendChild(tpl.content.cloneNode(true));
+
+  document.getElementById('authView').classList.add('hidden');
+  document.getElementById('userChip').classList.remove('hidden');
+  document.getElementById('logoutBtn').classList.remove('hidden');
+  document.getElementById('userUidLabel').textContent = sess.label && sess.label !== 'Khách gửi xe'
+    ? `${sess.label} (${sess.uid})`
+    : sess.uid;
+
+  await fetchUser4Metrics();
+  connectUserMqtt();
+
+  if (tickTimer) clearInterval(tickTimer);
+  tickTimer = setInterval(() => { if (sessionUser && state4.parked) render4Metrics(); }, 1000);
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => { if (sessionUser) fetchUser4Metrics(); }, 10000);
 }
 
-function cancelMySlot() {
-  if (!sessionUser || !client || !client.connected) {
-    toast('ERROR // BROKER OFFLINE');
+async function login() {
+  hideAuthError();
+  const ident = (document.getElementById('loginUid').value || '').trim();
+  if (!ident) {
+    showAuthError('Vui lòng nhập mã UID thẻ (VD: AA:BB:CC:DD) hoặc biển số.');
     return;
   }
-  client.publish(`${topicPrefix}/cmd/reserve`, JSON.stringify({
-    action: 'cancel',
-    uid: sessionUser.uid,
-    pin_hash: sessionUser.pinHash || sha256Hex(`${sessionUser.uid}:1234`).slice(0, 16),
-  }), { qos: 1 });
-  toast('RESERVATION CANCELED');
+
+  const btn = document.getElementById('loginBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'ĐANG TẢI...'; }
+
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'user', ident }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      showAuthError('CHƯA CHẠY BACKEND AUTH (HTTP ' + res.status + ') — HÃY CHẠY: python3 components/mqtt_dashboard/server/app.py');
+      return;
+    }
+    if (!res.ok || data.role !== 'user') {
+      showAuthError(data.message || 'Mã UID thẻ không hợp lệ.');
+      return;
+    }
+    const cRes = await fetch('/api/mqtt/config', { credentials: 'same-origin' });
+    const cfg = await cRes.json().catch(() => ({}));
+    if (!cRes.ok || cfg.role !== 'user') {
+      showAuthError('Không lấy được cấu hình phiên Khách hàng.');
+      return;
+    }
+    await mountUserPortal(data, cfg);
+  } catch (e) {
+    showAuthError('Không kết nối được server.');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'XEM THÔNG TIN'; }
+  }
 }
 
-(function boot() {
+async function logout() {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  } catch (e) {}
+  lockUser('');
+  toast('ĐÃ ĐĂNG XUẤT');
+}
+
+(async function boot() {
   const savedTheme = localStorage.getItem('sp_theme');
   if (savedTheme === 'light' || savedTheme === 'dark') {
     document.documentElement.setAttribute('data-theme', savedTheme);
     document.getElementById('themeBtn').textContent = savedTheme === 'dark' ? 'PAPER' : 'DARK';
   }
-  document.getElementById('inBroker').value = localStorage.getItem('sp_lan_broker') || DEFAULT_BROKER;
-  document.getElementById('inPrefix').value = localStorage.getItem('sp_lan_prefix') || DEFAULT_PREFIX;
-  connectMqtt();
-
-  const savedSession = sessionStorage.getItem('sp_driver_session');
-  if (savedSession) {
-    try {
-      sessionUser = JSON.parse(savedSession);
-      if (sessionUser && sessionUser.uid) enterPortal();
-    } catch (e) {}
+  try {
+    const sRes = await fetch('/api/auth/session', { credentials: 'same-origin' });
+    if (!sRes.ok) {
+      lockUser('');
+      return;
+    }
+    const sess = await sRes.json();
+    if (!sess.authenticated || sess.role !== 'user') {
+      lockUser('Phiên hiện tại không thuộc vai trò Khách hàng — vui lòng đăng nhập.');
+      return;
+    }
+    const cRes = await fetch('/api/mqtt/config', { credentials: 'same-origin' });
+    if (!cRes.ok) {
+      lockUser('');
+      return;
+    }
+    const cfg = await cRes.json();
+    await mountUserPortal(sess, cfg);
+  } catch (e) {
+    lockUser('');
   }
 })();
 </script>

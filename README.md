@@ -132,24 +132,26 @@ Hệ thống dùng giao thức **MQTT** gọn nhẹ (`espressif/mqtt` qua ESP-ID
    ```bash
    idf.py -p /dev/ttyUSB0 flash monitor
    ```
-3. **Chạy MQTT Broker Server (Terminal 1):**
+3. **Chạy MQTT Broker Server đã khóa Auth & ACL (Terminal 1):**
    ```bash
    mosquitto -c components/mqtt_dashboard/broker/mosquitto.conf -v
    ```
-4. **Chạy Web Server phục vụ 3 trang Role (Terminal 2):**
+   *(Cấu hình đặt `allow_anonymous false`, dùng `components/mqtt_dashboard/broker/passwd` + `acl.conf` tách riêng 4 tài khoản MQTT: `esp32`, `admin`, `guard`, `user`.)*
+4. **Chạy Web & RBAC Auth Server trên cổng `8000` (Terminal 2):**
    ```bash
-   python3 -m http.server 8000 -d components/mqtt_dashboard/web
+   python3 components/mqtt_dashboard/server/app.py
    ```
+   *(Thay thế `http.server` tĩnh để xác thực phiên HttpOnly Cookie/Bearer Token phía server, khóa RBAC trên API và chỉ cấp thông tin kết nối MQTT đúng vai trò sau khi đăng nhập.)*
 5. **Địa chỉ truy cập WebApp (cùng chạy trên cổng `8000`):**
    - **Trang chính chọn phân quyền (Portal):** mở `http://localhost:8000/` (trên máy tính) hoặc `http://<IP_MAY_TINH>:8000/` (trên điện thoại/máy khác cùng mạng LAN) — người dùng chỉ cần bấm chọn **Bảo vệ**, **Khách gửi xe** hoặc **Admin**, không cần nhớ đường dẫn từng trang.
-   - Đường dẫn trực tiếp từng Role:
+   - Đường dẫn trực tiếp từng Role (tất cả đều chặn hiển thị DOM & không kết nối MQTT trước khi đăng nhập):
 
    | Role | Truy cập trên máy tính | Truy cập trên điện thoại / máy khác trong LAN | Tài khoản mặc định | Chức năng chính |
    | :--- | :--- | :--- | :--- | :--- |
-   | **Trang chính (Chọn Role)** | `http://localhost:8000/` | `http://<IP_MAY_TINH>:8000/` | *Không cần đăng nhập* | Hiện trực tiếp chỗ trống, trạng thái barie, DHT22 và 3 nút chọn vào **Bảo vệ / Khách / Admin** |
-   | **Người trông xe (Bảo vệ)** | `http://localhost:8000/guard.html` | `http://<IP_MAY_TINH>:8000/guard.html` | `baove` / `123456` *(hoặc `admin` / `admin`)* | Giao diện tối giản không thuật ngữ kỹ thuật: hiện **số chỗ trống cỡ lớn**, **bảng xe đang gửi + thời gian & tiền cần thu** (tự báo số tiền khi xe ra cổng), báo cháy và nút to **MỞ CỔNG / ĐÓNG CỔNG**, chỉnh số chỗ khi có lỗi *(kèm 2 nút cứng `GPIO33` / `GPIO4` chạy độc lập khi mất mạng)* |
-   | **Khách gửi xe (User WebApp)** | `http://localhost:8000/user.html` | `http://<IP_MAY_TINH>:8000/user.html` | *Không cần mật khẩu* — chỉ nhập `UID thẻ` *(hoặc Biển số)* | Hỗ trợ cả khách vãng lai: xem số chỗ trống, nhiệt độ, trạng thái xe, thời gian gửi & phí tạm tính, lịch sử cá nhân và đặt giữ chỗ trước 15 phút |
-   | **Admin (Quản trị kỹ thuật)** | `http://localhost:8000/admin.html` | `http://<IP_MAY_TINH>:8000/admin.html` | `admin` / `admin` *(SHA-256)* | Giám sát toàn hệ thống, NFR Telemetry (`Latency`, `RFID ERR`, `NVS Queue`, `DHT22`), MQTT Stream, Relay, Whitelist, đổi mật khẩu, cấu hình broker |
+   | **Trang chính (Chọn Role)** | `http://localhost:8000/` | `http://<IP_MAY_TINH>:8000/` | *Không cần đăng nhập* | Hiện tóm tắt chỗ trống, barie, nhiệt độ qua `/api/portal/summary` và 3 nút chọn vào **Bảo vệ / Khách / Admin** |
+   | **Người trông xe (Bảo vệ)** | `http://localhost:8000/guard.html` | `http://<IP_MAY_TINH>:8000/guard.html` | `baove` / `123456` | Xem chỗ trống cỡ lớn, nhiệt độ/độ ẩm, bảng xe đang gửi & tiền cần thu, mở/đóng cổng & chỉnh số chỗ qua API RBAC *(cấm đọc logs/whitelist/admin)* |
+   | **Khách gửi xe (User WebApp)** | `http://localhost:8000/user.html` | `http://<IP_MAY_TINH>:8000/user.html` | *Không cần mật khẩu* — chỉ nhập `UID thẻ` *(hoặc Biển số)* | Tinh gọn chỉ hiển thị **4 chỉ số**: **Nhiệt độ**, **Độ ẩm**, **Thời gian đã đỗ xe** và **Số tiền cần phải đóng** của đúng xe đang tra cứu *(cấm đọc logs/barie/tổng chỗ/xe khác và cấm ghi lệnh)* |
+   | **Admin (Quản trị kỹ thuật)** | `http://localhost:8000/admin.html` | `http://<IP_MAY_TINH>:8000/admin.html` | `admin` / `admin` *(SHA-256)* | Toàn quyền giám sát NFR Telemetry, MQTT Stream, Logs, Relay, Whitelist, đổi mật khẩu, cấu hình broker |
 
    *(Đường dẫn Portal LAN cũng được ESP32 tự động in ra trên `idf.py monitor` ngay khi nối Wi-Fi/MQTT.)*
 

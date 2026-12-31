@@ -257,6 +257,10 @@ private:
 
     bool verify_command_auth(const char* json) const;
     void publish_auth_result(const char* req_id, const char* action, bool ok, const char* error = "");
+    esp_err_t publish_env();
+    esp_err_t publish_guard_status();
+    esp_err_t publish_guard_parked();
+    esp_err_t publish_user_vehicle(const std::array<uint8_t, 4>& uid, bool parked, int64_t entry_uptime_s);
 
     void queue_offline_event(const char* event, const char* uid, const char* note, int64_t uptime_s);
     void flush_offline_events();
@@ -325,6 +329,9 @@ private:
     std::array<char, 80> topic_event_{};
     std::array<char, 80> topic_cards_{};
     std::array<char, 80> topic_parked_{};
+    std::array<char, 80> topic_env_{};
+    std::array<char, 80> topic_guard_status_{};
+    std::array<char, 80> topic_guard_parked_{};
     std::array<char, 80> topic_auth_res_{};
     std::array<char, 80> topic_cmd_barrier_{};
     std::array<char, 80> topic_cmd_slots_{};

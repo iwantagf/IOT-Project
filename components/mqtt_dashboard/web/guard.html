@@ -218,15 +218,34 @@ tbody tr:hover { background: var(--surface); }
     <span>Bãi Đỗ Xe — Bảo Vệ</span>
   </div>
   <div class="tb-right">
-    <div class="tb-pill"><span id="cDot" class="dot warn"></span><span id="cTxt">Đang nối cổng...</span></div>
-    <div class="tb-pill mono" style="margin-left:-1px"><span id="gTopTempDot" class="dot"></span><span id="gTopTempTxt">--°C / --%</span></div>
+    <div id="guardStatusPill" class="tb-pill hidden"><span id="cDot" class="dot warn"></span><span id="cTxt">Chưa kết nối</span></div>
+    <div id="guardTempPill" class="tb-pill mono hidden" style="margin-left:-1px"><span id="gTopTempDot" class="dot"></span><span id="gTopTempTxt">--°C / --%</span></div>
     <button class="btn btn-sm" style="margin-left:-1px" onclick="toggleTheme()" id="themeBtn">Nền sáng</button>
     <a class="btn btn-sm" style="margin-left:-1px;text-decoration:none" href="index.html">Đổi vai trò</a>
-    <a class="btn btn-sm" style="margin-left:-1px;text-decoration:none" href="admin.html">Admin</a>
-    <button id="outBtn" class="btn btn-sm hidden" style="margin-left:-1px" onclick="logout()">Thoát</button>
+    <button id="outBtn" class="btn btn-sm hidden" style="margin-left:-1px" onclick="logout()">Đăng xuất</button>
   </div>
 </header>
 
+<!-- ĐĂNG NHẬP BẢO VỆ (CHỈ HIỆN FORM NÀY KHI CHƯA ĐĂNG NHẬP — KHÔNG MOUNT DỮ LIỆU PHÍA SAU) -->
+<main id="loginView" class="center-wrap">
+  <section class="login-box">
+    <div class="login-head">
+      <div class="kicker">NHÂN VIÊN TRÔNG XE</div>
+      <h2 style="margin-top:4px;font-size:20px">Đăng nhập trực cổng</h2>
+    </div>
+    <div class="login-body">
+      <div id="lErr" class="err-bar hidden" style="border:1px solid var(--err)">Sai tài khoản hoặc mật khẩu.</div>
+      <input id="uIn" class="input" type="text" placeholder="Tên đăng nhập (VD: baove)" autocomplete="username">
+      <input id="pIn" class="input" type="password" placeholder="Mật khẩu" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()">
+      <button id="loginBtn" class="btn btn-primary" onclick="login()">Vào ca trực</button>
+    </div>
+  </section>
+</main>
+
+<!-- MOUNT POINT BẢO VỆ (RỖNG HOÀN TOÀN KHI CHƯA ĐĂNG NHẬP) -->
+<div id="guardMount"></div>
+
+<template id="guardBoardTemplate">
 <div id="fireBar" class="fire-banner hidden">
   <span>▲ CẢNH BÁO CHÁY! Thanh chắn đã tự động mở để thoát hiểm!</span>
   <span id="fireTemp" class="mono">--°C</span>
@@ -242,25 +261,8 @@ tbody tr:hover { background: var(--surface); }
   <button class="btn btn-sm" onclick="connectGate()">Thử lại</button>
 </div>
 
-<!-- ĐĂNG NHẬP BẢO VỆ -->
-<main id="loginView" class="center-wrap">
-  <section class="login-box">
-    <div class="login-head">
-      <div class="kicker">NHÂN VIÊN TRÔNG XE</div>
-      <h2 style="margin-top:4px;font-size:20px">Đăng nhập trực cổng</h2>
-    </div>
-    <div class="login-body">
-      <div id="lErr" class="err-bar hidden" style="border:1px solid var(--err)">Sai tài khoản hoặc mật khẩu.</div>
-      <input id="uIn" class="input" type="text" placeholder="Tên đăng nhập" value="baove">
-      <input id="pIn" class="input" type="password" placeholder="Mật khẩu" value="123456" onkeydown="if(event.key==='Enter')login()">
-      <button class="btn btn-primary" onclick="login()">Vào ca trực</button>
-      <div style="font-size:12px;color:var(--muted);text-align:center">Mặc định: <span class="mono">baove / 123456</span> (hoặc <span class="mono">admin / admin</span>)</div>
-    </div>
-  </section>
-</main>
-
 <!-- BẢNG TRỰC BẢO VỆ: CHỖ TRỐNG + THU TIỀN XE ĐANG GỬI + NÚT ĐIỀU KHIỂN KHI LỖI -->
-<main id="boardView" class="board hidden">
+<main id="boardView" class="board">
   <section class="hero-slots">
     <div>
       <div class="kicker">SỐ CHỖ TRỐNG TRONG BÃI</div>
@@ -312,15 +314,15 @@ tbody tr:hover { background: var(--surface); }
   <section class="ctrl-block">
     <div class="kicker">ĐIỀU KHIỂN TRỰC TIẾP KHI CÓ LỖI</div>
     <div class="big-pair">
-      <button class="btn btn-big btn-open" onclick="cmd('cmd/barrier', {cmd: 'OPEN'}, 'Đã gửi lệnh MỞ cổng')">MỞ CỔNG</button>
-      <button class="btn btn-big btn-close" onclick="cmd('cmd/barrier', {cmd: 'CLOSE'}, 'Đã gửi lệnh ĐÓNG cổng')">ĐÓNG CỔNG</button>
+      <button class="btn btn-big btn-open" onclick="sendGuardApi('/api/guard/barrier', {cmd: 'OPEN'}, 'Đã gửi lệnh MỞ cổng')">MỞ CỔNG</button>
+      <button class="btn btn-big btn-close" onclick="sendGuardApi('/api/guard/barrier', {cmd: 'CLOSE'}, 'Đã gửi lệnh ĐÓNG cổng')">ĐÓNG CỔNG</button>
     </div>
 
     <div class="kicker" style="margin-top:6px">CHỈNH SỐ CHỖ TRỐNG THỦ CÔNG</div>
     <div class="slot-triple">
-      <button class="btn" onclick="cmd('cmd/slots', {delta: -1}, 'Đã trả lại 1 chỗ trống')">+1 Chỗ trống</button>
-      <button class="btn" onclick="cmd('cmd/slots', {delta: 1}, 'Đã trừ 1 chỗ trống')">-1 Chỗ trống</button>
-      <button class="btn" onclick="cmd('cmd/slots', {occupied_slots: 0}, 'Đã đặt lại bãi trống hoàn toàn')">Bãi trống (0 xe)</button>
+      <button class="btn" onclick="sendGuardApi('/api/guard/slots', {delta: -1}, 'Đã trả lại 1 chỗ trống')">+1 Chỗ trống</button>
+      <button class="btn" onclick="sendGuardApi('/api/guard/slots', {delta: 1}, 'Đã trừ 1 chỗ trống')">-1 Chỗ trống</button>
+      <button class="btn" onclick="sendGuardApi('/api/guard/slots', {occupied_slots: 0}, 'Đã đặt lại bãi trống hoàn toàn')">Bãi trống (0 xe)</button>
     </div>
   </section>
 
@@ -330,69 +332,20 @@ tbody tr:hover { background: var(--surface); }
     <div>• <strong>Nút 2 (GPIO4):</strong> Bấm ngắn = trả lại 1 chỗ trống • Nhấn giữ 1.5 giây = đặt lại bãi trống (0 xe).</div>
   </section>
 </main>
+</template>
 
 <div id="toast" class="toast"></div>
 
 <script>
 const HOST = location.hostname || '127.0.0.1';
-const BROKER = localStorage.getItem('sp_lan_broker') || `ws://${HOST}:9001`;
-const PREFIX = (localStorage.getItem('sp_lan_prefix') || 'smart_parking/gate1').replace(/\/+$/, '');
-const DEFAULT_ADMIN_SHA256 = '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918';
 
 let client = null;
 let loggedIn = false;
-let authHashes = { user: DEFAULT_ADMIN_SHA256, pass: DEFAULT_ADMIN_SHA256 };
+let mqttCfg = null;
 let lastStatus = null;
 let lastStatusRxMs = 0;
-let cards = [];
 let parked = [];
-
-function sha256Hex(ascii) {
-  function rr(v, a) { return (v >>> a) | (v << (32 - a)); }
-  const maxW = Math.pow(2, 32);
-  let res = '';
-  const words = [];
-  const bitLen = ascii.length * 8;
-  const h = sha256Hex.h = sha256Hex.h || [];
-  const k = sha256Hex.k = sha256Hex.k || [];
-  let pc = k.length;
-  const comp = {};
-  for (let c = 2; pc < 64; c++) {
-    if (!comp[c]) {
-      for (let i = 0; i < 313; i += c) comp[i] = c;
-      h[pc] = (Math.pow(c, 0.5) * maxW) | 0;
-      k[pc++] = (Math.pow(c, 1 / 3) * maxW) | 0;
-    }
-  }
-  ascii += '\x80';
-  while (ascii.length % 64 - 56) ascii += '\x00';
-  for (let i = 0; i < ascii.length; i++) words[i >> 2] |= ascii.charCodeAt(i) << ((3 - i) % 4) * 8;
-  words[words.length] = (bitLen / maxW) | 0;
-  words[words.length] = bitLen;
-  const hash = h.slice(0, 8);
-  for (let j = 0; j < words.length;) {
-    const w = words.slice(j, j += 16);
-    const oldH = hash.slice(0);
-    for (let i = 0; i < 64; i++) {
-      const w15 = w[i - 15], w2 = w[i - 2];
-      const a = hash[0], e = hash[4];
-      const t1 = hash[7] + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i]
-        + (w[i] = (i < 16) ? w[i] : (w[i - 16] + (rr(w15, 7) ^ rr(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rr(w2, 17) ^ rr(w2, 19) ^ (w2 >>> 10))) | 0);
-      const t2 = (rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
-      hash.unshift((t1 + t2) | 0);
-      hash[4] = (hash[4] + t1) | 0;
-      hash.pop();
-    }
-    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldH[i]) | 0;
-  }
-  for (let i = 0; i < 8; i++) {
-    for (let j = 3; j + 1; j--) {
-      const b = (hash[i] >> (j * 8)) & 255;
-      res += ((b < 16) ? '0' : '') + b.toString(16);
-    }
-  }
-  return res;
-}
+let tickTimer = null;
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -414,38 +367,124 @@ function toggleTheme() {
   document.getElementById('themeBtn').textContent = next === 'dark' ? 'Nền sáng' : 'Nền tối';
 }
 
-function login() {
+function showLoginError(msg) {
+  const el = document.getElementById('lErr');
+  if (!el) return;
+  if (msg) {
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  } else {
+    el.classList.add('hidden');
+  }
+}
+
+function lockGuard(msg) {
+  if (client) {
+    try { client.end(true); } catch (e) {}
+    client = null;
+  }
+  if (tickTimer) {
+    clearInterval(tickTimer);
+    tickTimer = null;
+  }
+  loggedIn = false;
+  mqttCfg = null;
+  lastStatus = null;
+  lastStatusRxMs = 0;
+  parked = [];
+  try { sessionStorage.clear(); } catch (e) {}
+
+  document.getElementById('guardMount').innerHTML = '';
+  document.getElementById('guardStatusPill').classList.add('hidden');
+  document.getElementById('guardTempPill').classList.add('hidden');
+  document.getElementById('outBtn').classList.add('hidden');
+  document.getElementById('loginView').classList.remove('hidden');
+  document.getElementById('uIn').value = '';
+  document.getElementById('pIn').value = '';
+  showLoginError(msg || '');
+}
+
+async function mountGuard(cfg) {
+  if (!cfg || (cfg.role !== 'guard' && cfg.role !== 'admin')) {
+    lockGuard('Tài khoản hiện tại không có quyền Bảo vệ.');
+    return;
+  }
+  mqttCfg = cfg;
+  loggedIn = true;
+
+  const mount = document.getElementById('guardMount');
+  const tpl = document.getElementById('guardBoardTemplate');
+  mount.innerHTML = '';
+  mount.appendChild(tpl.content.cloneNode(true));
+
+  document.getElementById('loginView').classList.add('hidden');
+  document.getElementById('guardStatusPill').classList.remove('hidden');
+  document.getElementById('guardTempPill').classList.remove('hidden');
+  document.getElementById('outBtn').classList.remove('hidden');
+
+  try {
+    const stRes = await fetch('/api/guard/state', { credentials: 'same-origin' });
+    if (stRes.ok) {
+      const st = await stRes.json();
+      lastStatus = st;
+      lastStatusRxMs = Date.now();
+      parked = Array.isArray(st.parked) ? st.parked : [];
+      renderStatus(st);
+      renderParked();
+    }
+  } catch (e) {}
+
+  connectGate();
+  if (tickTimer) clearInterval(tickTimer);
+  tickTimer = setInterval(() => { if (loggedIn && parked.length > 0) renderParked(); }, 1000);
+}
+
+async function login() {
+  showLoginError('');
   const u = (document.getElementById('uIn').value || '').trim();
   const p = (document.getElementById('pIn').value || '').trim();
   if (!u || !p) {
-    document.getElementById('lErr').classList.remove('hidden');
+    showLoginError('Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.');
     return;
   }
-  if ((u.toLowerCase() === 'baove' || u.toLowerCase() === 'nhanvien') && p === '123456') {
-    authHashes = { user: DEFAULT_ADMIN_SHA256, pass: DEFAULT_ADMIN_SHA256 };
-  } else {
-    authHashes = { user: sha256Hex(u), pass: sha256Hex(p) };
+  const btn = document.getElementById('loginBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Đang xác thực...'; }
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'guard', username: u, password: p }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      showLoginError('Chưa chạy Backend Auth (HTTP ' + res.status + ') — hãy tắt http.server cũ và chạy: python3 components/mqtt_dashboard/server/app.py');
+      return;
+    }
+    if (!res.ok || data.role !== 'guard') {
+      showLoginError(data.message || 'Sai tài khoản hoặc mật khẩu Bảo vệ.');
+      return;
+    }
+    const cRes = await fetch('/api/mqtt/config', { credentials: 'same-origin' });
+    const cfg = await cRes.json().catch(() => ({}));
+    if (!cRes.ok || cfg.role !== 'guard') {
+      showLoginError('Không lấy được quyền kết nối cổng.');
+      return;
+    }
+    await mountGuard(cfg);
+  } catch (e) {
+    showLoginError('Không kết nối được server xác thực.');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Vào ca trực'; }
   }
-  loggedIn = true;
-  sessionStorage.setItem('sp_guard_ok', JSON.stringify(authHashes));
-  document.getElementById('lErr').classList.add('hidden');
-  document.getElementById('loginView').classList.add('hidden');
-  document.getElementById('boardView').classList.remove('hidden');
-  document.getElementById('outBtn').classList.remove('hidden');
-  renderParked();
 }
 
-function logout() {
-  loggedIn = false;
-  sessionStorage.removeItem('sp_guard_ok');
-  document.getElementById('boardView').classList.add('hidden');
-  document.getElementById('outBtn').classList.add('hidden');
-  document.getElementById('loginView').classList.remove('hidden');
-}
-
-function ownerLabel(uid) {
-  const found = cards.find(c => String(c.uid).toUpperCase() === String(uid).toUpperCase());
-  return (found && found.label) ? found.label : 'Khách vãng lai';
+async function logout() {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  } catch (e) {}
+  lockGuard('');
+  toast('Đã đăng xuất ca trực.');
 }
 
 function currentUptimeSec() {
@@ -466,59 +505,68 @@ function fmtDur(sec) {
 }
 
 function connectGate() {
-  if (typeof mqtt === 'undefined') return;
+  if (!loggedIn || !mqttCfg || typeof mqtt === 'undefined') return;
   if (client) { client.end(true); client = null; }
+
+  const brokerUrl = localStorage.getItem('sp_lan_broker') || `ws://${HOST}:${mqttCfg.ws_port || 9001}`;
+  const prefix = (mqttCfg.topic_prefix || 'smart_parking/gate1').replace(/\/+$/, '');
+  const topics = Array.isArray(mqttCfg.subscribe_topics) && mqttCfg.subscribe_topics.length > 0
+    ? mqttCfg.subscribe_topics
+    : [`${prefix}/online`, `${prefix}/env`, `${prefix}/guard/status`, `${prefix}/guard/parked`];
+
   document.getElementById('cDot').className = 'dot warn';
   document.getElementById('cTxt').textContent = 'Đang nối cổng...';
 
-  client = mqtt.connect(BROKER, {
+  client = mqtt.connect(brokerUrl, {
     clientId: 'guard_' + Math.random().toString(16).slice(2, 8),
+    username: mqttCfg.username,
+    password: mqttCfg.password,
     clean: true,
     reconnectPeriod: 3000,
   });
 
   client.on('connect', () => {
+    if (!loggedIn) { client.end(true); return; }
     document.getElementById('cDot').className = 'dot ok';
     document.getElementById('cTxt').textContent = 'Đã kết nối cổng';
-    document.getElementById('errBar').classList.add('hidden');
-    client.subscribe([
-      `${PREFIX}/status`,
-      `${PREFIX}/cards`,
-      `${PREFIX}/parked`,
-      `${PREFIX}/event`,
-      `${PREFIX}/online`,
-    ]);
+    const eb = document.getElementById('errBar');
+    if (eb) eb.classList.add('hidden');
+    client.subscribe(topics);
   });
 
   client.on('close', () => {
+    if (!loggedIn) return;
     document.getElementById('cDot').className = 'dot err';
     document.getElementById('cTxt').textContent = 'Mất kết nối';
-    document.getElementById('errBar').classList.remove('hidden');
+    const eb = document.getElementById('errBar');
+    if (eb) eb.classList.remove('hidden');
   });
 
   client.on('message', (topic, payload) => {
+    if (!loggedIn) return;
     try {
       const d = JSON.parse(payload.toString());
-      if (topic === `${PREFIX}/status`) {
-        lastStatus = d;
+      if (topic === `${prefix}/guard/status` || topic === `${prefix}/status`) {
+        lastStatus = Object.assign({}, lastStatus || {}, d);
         lastStatusRxMs = Date.now();
-        renderStatus(d);
-      } else if (topic === `${PREFIX}/cards`) {
-        cards = Array.isArray(d.cards) ? d.cards : [];
-        renderParked();
-      } else if (topic === `${PREFIX}/parked`) {
-        // Nếu có xe vừa rời khỏi danh sách -> tính tiền cần thu để báo bảo vệ ngay!
+        renderStatus(lastStatus);
+      } else if (topic === `${prefix}/env`) {
+        lastStatus = Object.assign({}, lastStatus || {}, d);
+        lastStatusRxMs = Date.now();
+        renderStatus(lastStatus);
+      } else if (topic === `${prefix}/guard/parked` || topic === `${prefix}/parked`) {
         const nextParked = Array.isArray(d.parked) ? d.parked : [];
         const exited = parked.filter(old => !nextParked.some(n => n.uid === old.uid));
         parked = nextParked;
-        if (exited.length > 0 && loggedIn) {
+        if (exited.length > 0) {
           const v = exited[0];
           const dur = Math.max(0, currentUptimeSec() - Number(v.entry_uptime_s || 0));
           const fee = calcFeeVnd(dur);
           const feeStr = fee === 0 ? 'MIỄN PHÍ (<15 phút)' : (fee.toLocaleString('vi-VN') + ' đ');
-          document.getElementById('checkoutMsg').textContent =
-            `XE RA CỔNG: ${ownerLabel(v.uid)} (${v.uid}) — Gửi ${fmtDur(dur)} — CẦN THU: ${feeStr}`;
-          document.getElementById('checkoutBar').classList.remove('hidden');
+          const cm = document.getElementById('checkoutMsg');
+          const cb = document.getElementById('checkoutBar');
+          if (cm) cm.textContent = `XE RA CỔNG: ${v.label || 'Khách vãng lai'} (${v.uid}) — Gửi ${fmtDur(dur)} — CẦN THU: ${feeStr}`;
+          if (cb) cb.classList.remove('hidden');
         }
         renderParked();
       }
@@ -527,9 +575,13 @@ function connectGate() {
 }
 
 function renderStatus(d) {
+  if (!loggedIn) return;
   const isFire = Boolean(d.fire_alert);
-  document.getElementById('fireBar').classList.toggle('hidden', !isFire);
-  if (isFire) document.getElementById('fireTemp').textContent = `${Number(d.temp_c || 0).toFixed(1)}°C`;
+  const fb = document.getElementById('fireBar');
+  if (fb) fb.classList.toggle('hidden', !isFire);
+  if (isFire && document.getElementById('fireTemp')) {
+    document.getElementById('fireTemp').textContent = `${Number(d.temp_c || 0).toFixed(1)}°C`;
+  }
 
   const total = Number(d.total_slots) || 6;
   const free = Number(d.free_slots ?? Math.max(0, total - (Number(d.occupied_slots) || 0)));
@@ -568,9 +620,12 @@ function renderStatus(d) {
 }
 
 function renderParked() {
-  document.getElementById('parkedCount').textContent = parked.length;
+  if (!loggedIn) return;
+  const pc = document.getElementById('parkedCount');
   const empty = document.getElementById('parkedEmpty');
   const wrap = document.getElementById('parkedWrap');
+  if (!pc || !empty || !wrap) return;
+  pc.textContent = parked.length;
   if (parked.length === 0) {
     wrap.classList.add('hidden');
     empty.classList.remove('hidden');
@@ -588,7 +643,7 @@ function renderParked() {
       : `<span class="fee-amt">${fee.toLocaleString('vi-VN')} đ</span>`;
     return `
       <tr>
-        <td class="ta-l"><strong>${esc(ownerLabel(p.uid))}</strong></td>
+        <td class="ta-l"><strong>${esc(p.label || 'Khách vãng lai')}</strong></td>
         <td class="ta-l mono" style="color:var(--muted)">${esc(p.uid)}</td>
         <td class="ta-r mono">${esc(fmtDur(dur))}</td>
         <td class="ta-r mono">${feeHtml}</td>
@@ -596,36 +651,56 @@ function renderParked() {
   }).join('');
 }
 
-function cmd(sub, payload, msg) {
-  if (!client || !client.connected) {
-    toast('Chưa kết nối cổng — hãy bấm nút cứng tại cổng!');
-    return;
+async function sendGuardApi(url, payload, okMsg) {
+  if (!loggedIn) return;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 401 || res.status === 403) {
+      lockGuard('Phiên đăng nhập hết hạn hoặc không đủ quyền.');
+      return;
+    }
+    if (!res.ok) {
+      toast('Gửi lệnh thất bại — dùng nút cứng tại cổng!');
+      return;
+    }
+    toast(okMsg);
+  } catch (e) {
+    toast('Mất kết nối server — dùng nút cứng tại cổng!');
   }
-  const signed = Object.assign({}, payload, { auth_user: authHashes.user, auth_pass: authHashes.pass });
-  client.publish(`${PREFIX}/${sub}`, JSON.stringify(signed), { qos: 1 });
-  toast(msg);
 }
 
-(function boot() {
+(async function boot() {
   const savedTheme = localStorage.getItem('sp_theme');
   if (savedTheme === 'light' || savedTheme === 'dark') {
     document.documentElement.setAttribute('data-theme', savedTheme);
     document.getElementById('themeBtn').textContent = savedTheme === 'dark' ? 'Nền sáng' : 'Nền tối';
   }
-  connectGate();
-  const saved = sessionStorage.getItem('sp_guard_ok');
-  if (saved) {
-    try {
-      const parsed = JSON.parse(saved);
-      if (parsed && parsed.user && parsed.pass) authHashes = parsed;
-    } catch (e) {}
-    loggedIn = true;
-    document.getElementById('loginView').classList.add('hidden');
-    document.getElementById('boardView').classList.remove('hidden');
-    document.getElementById('outBtn').classList.remove('hidden');
+  try {
+    const sRes = await fetch('/api/auth/session', { credentials: 'same-origin' });
+    if (!sRes.ok) {
+      lockGuard('');
+      return;
+    }
+    const sess = await sRes.json();
+    if (!sess.authenticated || (sess.role !== 'guard' && sess.role !== 'admin')) {
+      lockGuard('Tài khoản hiện tại không có quyền Bảo vệ — vui lòng đăng nhập.');
+      return;
+    }
+    const cRes = await fetch('/api/mqtt/config', { credentials: 'same-origin' });
+    if (!cRes.ok) {
+      lockGuard('');
+      return;
+    }
+    const cfg = await cRes.json();
+    await mountGuard(cfg);
+  } catch (e) {
+    lockGuard('');
   }
-  // Cập nhật đồng hồ thời gian gửi & tiền thu mỗi giây
-  setInterval(() => { if (loggedIn && parked.length > 0) renderParked(); }, 1000);
 })();
 </script>
 </body>

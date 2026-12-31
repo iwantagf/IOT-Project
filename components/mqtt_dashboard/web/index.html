@@ -520,7 +520,7 @@ body {
         <div class="role-top">
           <span class="role-code mono">02 / KHÁCH GỬI XE</span>
           <h2 class="role-name">Khách hàng</h2>
-          <p class="role-summary">Xem chỗ trống, kiểm tra phí gửi xe hiện tại và đặt giữ chỗ trước.</p>
+          <p class="role-summary">Xem nhiệt độ, độ ẩm, thời gian đỗ xe và số tiền cần đóng.</p>
         </div>
         <div class="role-bottom">
           <div class="role-hint mono">
@@ -560,9 +560,6 @@ const DEFAULT_HOST = location.hostname || '127.0.0.1';
 const DEFAULT_BROKER = `ws://${DEFAULT_HOST}:9001`;
 const DEFAULT_PREFIX = 'smart_parking/gate1';
 
-let client = null;
-let topicPrefix = DEFAULT_PREFIX;
-
 function toggleTheme() {
   const html = document.documentElement;
   const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
@@ -577,70 +574,57 @@ function toggleBrokerDrawer() {
 
 function connectMqtt() {
   const brokerUrl = document.getElementById('inBroker').value.trim() || DEFAULT_BROKER;
-  topicPrefix = (document.getElementById('inPrefix').value.trim() || DEFAULT_PREFIX).replace(/\/+$/, '');
+  const topicPrefix = (document.getElementById('inPrefix').value.trim() || DEFAULT_PREFIX).replace(/\/+$/, '');
   localStorage.setItem('sp_lan_broker', brokerUrl);
   localStorage.setItem('sp_lan_prefix', topicPrefix);
+  fetchPortalSummary();
+}
 
-  if (client) { client.end(true); client = null; }
-  document.getElementById('brokerDot').className = 'dot warn';
-  document.getElementById('brokerTxt').textContent = 'CONNECTING';
-
+async function fetchPortalSummary() {
   try {
-    client = mqtt.connect(brokerUrl, {
-      clientId: 'portal_' + Math.random().toString(16).slice(2, 8),
-      clean: true,
-      reconnectPeriod: 3000,
-    });
-  } catch (e) {
-    document.getElementById('brokerDot').className = 'dot err';
-    document.getElementById('brokerTxt').textContent = 'ERROR';
-    return;
-  }
+    const res = await fetch('/api/portal/summary', { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('HTTP_' + res.status);
+    const s = await res.json();
 
-  client.on('connect', () => {
-    document.getElementById('brokerDot').className = 'dot ok';
-    document.getElementById('brokerTxt').textContent = 'ONLINE';
-    client.subscribe([`${topicPrefix}/status`]);
-  });
+    const online = Boolean(s.broker_online);
+    document.getElementById('brokerDot').className = 'dot ' + (online ? 'ok' : 'err');
+    document.getElementById('brokerTxt').textContent = online ? 'ONLINE' : 'OFFLINE';
 
-  client.on('close', () => {
-    document.getElementById('brokerDot').className = 'dot err';
-    document.getElementById('brokerTxt').textContent = 'OFFLINE';
-  });
+    const free = Number(s.free_slots ?? 0);
+    const total = Number(s.total_slots ?? 0);
+    const slotsEl = document.getElementById('stSlots');
+    slotsEl.textContent = total > 0 ? `${free}/${total}` : '--/--';
+    slotsEl.style.color = total > 0 ? (free > 0 ? 'var(--ok)' : 'var(--err)') : 'var(--subtle)';
 
-  client.on('message', (topic, payload) => {
-    if (topic !== `${topicPrefix}/status`) return;
-    try {
-      const s = JSON.parse(payload.toString());
-      const free = Number(s.free_slots ?? 0);
-      const total = Number(s.total_slots ?? 0);
-
-      const slotsEl = document.getElementById('stSlots');
-      slotsEl.textContent = `${free}/${total}`;
-      slotsEl.style.color = free > 0 ? 'var(--ok)' : 'var(--err)';
-
-      const gateEl = document.getElementById('stGate');
+    const gateEl = document.getElementById('stGate');
+    if (total > 0) {
       gateEl.textContent = s.barrier_open ? 'OPEN' : 'CLOSED';
       gateEl.style.color = s.barrier_open ? 'var(--warn)' : 'var(--ok)';
+    } else {
+      gateEl.textContent = '--';
+      gateEl.style.color = 'var(--subtle)';
+    }
 
-      const tempEl = document.getElementById('stTemp');
-      if (s.dht_valid) {
-        tempEl.textContent = `${Number(s.temp_c).toFixed(1)}°C / ${Number(s.hum_pct).toFixed(0)}%`;
-        tempEl.style.color = s.fire_alert ? 'var(--err)' : 'var(--text)';
-      } else {
-        tempEl.textContent = '--°C';
-        tempEl.style.color = 'var(--subtle)';
-      }
+    const tempEl = document.getElementById('stTemp');
+    if (s.dht_valid) {
+      tempEl.textContent = `${Number(s.temp_c).toFixed(1)}°C / ${Number(s.hum_pct).toFixed(0)}%`;
+      tempEl.style.color = s.fire_alert ? 'var(--err)' : 'var(--text)';
+    } else {
+      tempEl.textContent = '--°C';
+      tempEl.style.color = 'var(--subtle)';
+    }
 
-      const fb = document.getElementById('fireBanner');
-      if (s.fire_alert) {
-        fb.classList.remove('hidden');
-        document.getElementById('fireTemp').textContent = `${Number(s.temp_c).toFixed(1)}°C`;
-      } else {
-        fb.classList.add('hidden');
-      }
-    } catch (e) {}
-  });
+    const fb = document.getElementById('fireBanner');
+    if (s.fire_alert) {
+      fb.classList.remove('hidden');
+      document.getElementById('fireTemp').textContent = `${Number(s.temp_c).toFixed(1)}°C`;
+    } else {
+      fb.classList.add('hidden');
+    }
+  } catch (e) {
+    document.getElementById('brokerDot').className = 'dot err';
+    document.getElementById('brokerTxt').textContent = 'OFFLINE';
+  }
 }
 
 (function init() {
@@ -649,7 +633,8 @@ function connectMqtt() {
   document.getElementById('themeBtn').textContent = savedTheme === 'dark' ? 'PAPER' : 'DARK';
   document.getElementById('inBroker').value = localStorage.getItem('sp_lan_broker') || DEFAULT_BROKER;
   document.getElementById('inPrefix').value = localStorage.getItem('sp_lan_prefix') || DEFAULT_PREFIX;
-  connectMqtt();
+  fetchPortalSummary();
+  setInterval(fetchPortalSummary, 3000);
 })();
 </script>
 </body>
